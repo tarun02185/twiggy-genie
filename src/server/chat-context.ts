@@ -53,3 +53,9 @@ export async function getChatContext(request: Request, mutation = false) {
 }
 
 export type ChatContext = Awaited<ReturnType<typeof getChatContext>>;
+
+export async function getWebContext(request: Request, mutation = false) {
+  const context = await getChatContext(request, mutation);
+  if (context.mode !== "web") throw new ChatError(401, "UNAUTHENTICATED", "Sign in to continue.");
+  return context;
+}

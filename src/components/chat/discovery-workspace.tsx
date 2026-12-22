@@ -3,12 +3,14 @@
 import { ArrowUp, Plus, ShoppingBasket, Square } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { BrowserCartAction } from "../../contracts/cart";
 import type { ConversationDetail, PublicTurn } from "../../contracts/chat";
 import type { Cart, Offer } from "../../contracts/discovery";
 import { readChatStream } from "../../lib/chat-stream";
 import { SignOut } from "../account/sign-out";
 import { Button } from "../ui/button";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 
 type Thread = { id: string; title: string };
 const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
@@ -28,7 +30,9 @@ async function createThread() {
   return await response.json() as { id: string; revision: number };
 }
 
-function OfferCard({ offer }: { offer: Offer }) {
+type OfferActions = { add: (offer: Offer) => void; menu: (offer: Offer) => void; disabled: boolean; swapping: boolean };
+
+function OfferCard({ offer, actions }: { offer: Offer; actions: OfferActions }) {
   return (
     <li className="rounded-2xl border border-border bg-card p-4">
       <h3 className="font-semibold leading-6">{offer.best.name}</h3>
@@ -37,11 +41,17 @@ function OfferCard({ offer }: { offer: Offer }) {
         <strong>{rupees.format(offer.best.price)}</strong>
         <span className="text-muted-foreground">{offer.best.eta} min estimated</span>
       </p>
+      <p className="mt-2 text-sm text-muted-foreground">Dish {offer.best.rating}/5 · Restaurant {offer.restaurant.rating}/5 · Spice {offer.best.spice_level}/5</p>
+      <p className="text-sm text-muted-foreground">{offer.best.jain_friendly ? "Jain" : offer.best.veg_type === "veg" ? "Vegetarian" : offer.best.veg_type === "egg" ? "Contains egg" : "Non-vegetarian"} · {offer.best.allergens.length ? `Declared allergens: ${offer.best.allergens.join(", ")}` : "No allergens listed"}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button className="h-11" disabled={actions.disabled} onClick={() => actions.add(offer)}>{actions.swapping ? "Swap to this dish" : "Add to cart"}</Button>
+        <Button className="h-11" variant="outline" disabled={actions.disabled} onClick={() => actions.menu(offer)}>View menu</Button>
+      </div>
     </li>
   );
 }
 
-function Message({ turn }: { turn: PublicTurn }) {
+function Message({ turn, actions }: { turn: PublicTurn; actions: OfferActions }) {
   return (
     <article className="space-y-3">
       <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-secondary px-4 py-3">{turn.user_text}</p>
@@ -62,27 +72,41 @@ function Message({ turn }: { turn: PublicTurn }) {
       )}
       {turn.result?.offers.length ? (
         <ul aria-label="Matching dishes" className="grid gap-3 sm:grid-cols-2">
-          {turn.result.offers.map((offer) => <OfferCard key={offer.best.dish_id} offer={offer} />)}
+          {turn.result.offers.map((offer) => <OfferCard key={offer.best.dish_id} offer={offer} actions={actions} />)}
         </ul>
       ) : null}
     </article>
   );
 }
 
-function CartSummary({ cart }: { cart: Cart | null }) {
+function CartSummary({ cart, disabled, stale, edit, notice }: {
+  cart: Cart | null; disabled: boolean; stale: boolean; notice: string;
+  edit: (dishId: string, action: "set" | "remove" | "swap", quantity?: number) => void;
+}) {
   return (
     <aside className="rounded-2xl border border-border bg-card p-4 lg:sticky lg:top-6 lg:self-start">
       <h2 className="flex items-center gap-2 font-bold"><ShoppingBasket aria-hidden="true" className="size-5 text-primary" /> Cart</h2>
-      {cart === null ? <p className="mt-3 text-sm text-muted-foreground">Your cart will appear after a search.</p> : (
+      {cart === null ? <p className="mt-3 text-sm text-muted-foreground">Loading your cart…</p> : (
         <>
           {!cart.items.length && <p className="mt-3 text-sm text-muted-foreground">Your cart is empty.</p>}
           {cart.items.length > 0 && <ul className="mt-3 space-y-2 text-sm">{cart.items.map((item) => (
-            <li key={item.dish_id} className="flex justify-between gap-2"><span>{item.quantity} × {item.name}</span><span>{rupees.format(item.subtotal)}</span></li>
+            <li key={item.dish_id} className="space-y-2 rounded-lg border border-border p-2">
+              <div className="flex justify-between gap-2"><span>{item.quantity} × {item.name}</span><span>{rupees.format(item.subtotal)}</span></div>
+              <div className="flex flex-wrap gap-1">
+                <Button className="min-h-11 min-w-11" variant="outline" aria-label={`Decrease ${item.name} quantity`} disabled={disabled || item.quantity <= 1} onClick={() => edit(item.dish_id, "set", item.quantity - 1)}>−</Button>
+                <Button className="min-h-11 min-w-11" variant="outline" aria-label={`Increase ${item.name} quantity`} disabled={disabled || item.quantity >= 50} onClick={() => edit(item.dish_id, "set", item.quantity + 1)}>+</Button>
+                <Button className="min-h-11" variant="ghost" disabled={disabled} onClick={() => edit(item.dish_id, "swap")}>Swap</Button>
+                <Button className="min-h-11" variant="ghost" disabled={disabled} onClick={() => edit(item.dish_id, "remove")}>Remove</Button>
+              </div>
+            </li>
           ))}</ul>}
           <p className="mt-4 flex justify-between gap-2 border-t border-border pt-3"><span>Total</span><strong>{rupees.format(cart.total)}</strong></p>
           {cart.limit_inr !== null && <p className="mt-2 text-sm text-muted-foreground">Budget {rupees.format(cart.limit_inr)}</p>}
+          {cart.eta !== null && <p className="mt-2 text-sm text-muted-foreground">{cart.eta} min estimated delivery</p>}
+          {cart.blocked.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-destructive">{cart.blocked.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
         </>
       )}
+      <p role="status" className="mt-2 text-sm text-muted-foreground">{notice || (stale ? "Cart figures may be out of date." : "")}</p>
     </aside>
   );
 }
@@ -97,11 +121,45 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   const [liveCart, setLiveCart] = useState<Cart | null>(() => initial?.turns.findLast((turn) => turn.result?.cart)?.result?.cart ?? null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [cartNotice, setCartNotice] = useState("");
+  const [cartBusy, setCartBusy] = useState(false);
+  const [staleCart, setStaleCart] = useState(true);
+  const [swap, setSwap] = useState<{ dishId: string; version: number } | null>(null);
+  const [replacement, setReplacement] = useState<{ offer: Offer; version: number } | null>(null);
+  const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
   const retry = useRef<{ roomId: string; revision: number; clientId: string; text: string } | null>(null);
   const running = detail?.turns.some((turn) => turn.status === "running") ?? false;
 
   useEffect(() => () => active.current?.abort(), []);
+  const acceptCart = useCallback((cart: Cart) => {
+    setLiveCart((previous) => !previous || cart.version >= previous.version ? cart : previous);
+    setStaleCart(false);
+  }, []);
+  const refreshCart = useCallback(async () => {
+    try {
+      const response = await fetch("/api/cart/action", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: roomId ?? undefined, client_id: crypto.randomUUID(), action: "view", args: {} }),
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json() as { data: Cart };
+      acceptCart(result.data);
+    } catch {
+      setStaleCart(true);
+    }
+  }, [acceptCart, roomId]);
+  useEffect(() => {
+    const refresh = () => { if (!cartLock.current) void refreshCart(); };
+    const initialRefresh = window.setTimeout(refresh, 0);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.clearTimeout(initialRefresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [refreshCart]);
   useEffect(() => {
     if (!running || !roomId || busy) return;
     const timer = window.setTimeout(() => {
@@ -119,10 +177,10 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
     }
   }
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || busy || running || text.length > 2_000 || active.current) return;
+  async function send(event?: FormEvent<HTMLFormElement>, menu?: Offer) {
+    event?.preventDefault();
+    const text = menu ? `View menu at ${menu.restaurant.name}` : draft.trim();
+    if (!text || busy || running || cartLock.current || text.length > 2_000 || active.current) return;
 
     const abort = new AbortController();
     active.current = abort;
@@ -148,7 +206,9 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
 
       const response = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
-        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text }),
+        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text,
+          ...(menu && { selection: { kind: "menu", ref: menu.best.dish_id } }),
+        }),
       });
       if (!response.ok) {
         const result = await response.json();
@@ -174,7 +234,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
             setPending((turn) => turn && { ...turn, result: { offers: event.data.offers, cart: null, error: null } });
             break;
           case "cart":
-            setLiveCart((previous) => !previous || previous.version <= event.data.cart.version ? event.data.cart : previous);
+            acceptCart(event.data.cart);
             break;
           case "error":
             if (event.data.code === "STALE_CONVERSATION") setNotice("The conversation changed. Review the latest messages.");
@@ -214,6 +274,66 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
     }
   }
 
+  type Action = Exclude<BrowserCartAction, { action: "view" }>;
+  type Command = { [Key in Action["action"]]: Pick<Extract<Action, { action: Key }>, "action" | "args"> }[Action["action"]];
+  async function changeCart(command: Command, offer?: Offer) {
+    if (!roomId || cartLock.current || busy || running || staleCart) return;
+    cartLock.current = true;
+    setCartBusy(true);
+    setCartNotice("");
+    try {
+      const response = await fetch("/api/cart/action", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...command, conversation_id: roomId, client_id: crypto.randomUUID() }),
+      });
+      const result = await response.json() as { data?: Cart; error?: { code: string; message: string } };
+      if (!response.ok || !result.data) {
+        if (result.error?.code === "RESTAURANT_SWITCH" && offer && command.action === "add" && !command.args.replace_cart) {
+          setReplacement({ offer, version: command.args.expected_version });
+        } else {
+          setCartNotice(result.error?.message ?? "Could not update your cart.");
+        }
+        if (result.error?.code === "STALE_CART" || response.status >= 500) await refreshCart();
+        return;
+      }
+      acceptCart(result.data);
+      setSwap(null);
+    } catch {
+      setCartNotice("The connection dropped. Checking your cart.");
+      await refreshCart();
+    } finally {
+      setCartBusy(false);
+      cartLock.current = false;
+    }
+  }
+
+  function add(offer: Offer) {
+    if (!liveCart) return;
+    if (swap) {
+      void changeCart({ action: "swap", args: { dish_id: swap.dishId, replacement_id: offer.best.dish_id, expected_version: swap.version } });
+    } else {
+      void changeCart({ action: "add", args: { dish_id: offer.best.dish_id, expected_version: liveCart.version } }, offer);
+    }
+  }
+
+  function edit(dishId: string, action: "set" | "remove" | "swap", quantity?: number) {
+    if (!liveCart) return;
+    const args = { dish_id: dishId, expected_version: liveCart.version };
+    if (action === "swap") {
+      setSwap({ dishId, version: liveCart.version });
+      setCartNotice("Choose a different dish from the same restaurant.");
+      const offer = detail?.turns.flatMap((turn) => turn.result?.offers ?? []).find((item) => item.restaurant.restaurant_id === liveCart.restaurant_id);
+      if (offer) void send(undefined, offer);
+    } else if (action === "set" && quantity !== undefined) {
+      void changeCart({ action, args: { ...args, quantity } });
+    } else if (action === "remove") {
+      void changeCart({ action, args });
+    }
+  }
+
+  const cartDisabled = !roomId || staleCart || busy || running || cartBusy;
+  const offerActions = { add, menu: (offer: Offer) => void send(undefined, offer), disabled: cartDisabled, swapping: Boolean(swap) };
+
   return (
     <div className="mx-auto grid min-h-dvh max-w-[1500px] gap-4 px-4 py-4 lg:grid-cols-[190px_minmax(0,1fr)_260px] lg:gap-6 lg:px-6 lg:py-6">
       <aside className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 lg:sticky lg:top-6 lg:self-start">
@@ -237,8 +357,8 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           <p className="mt-1 text-sm text-muted-foreground">{city}</p>
         </header>
         <div className="flex-1 space-y-6">
-          {detail?.turns.map((turn) => <Message key={turn.id} turn={turn} />)}
-          {pending && <Message turn={pending} />}
+          {detail?.turns.map((turn) => <Message key={turn.id} turn={turn} actions={offerActions} />)}
+          {pending && <Message turn={pending} actions={offerActions} />}
           {!detail?.turns.length && !pending && (
             <section className="space-y-4">
               <h2 className="text-xl font-semibold">What would you like to eat?</h2>
@@ -266,7 +386,26 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           <p id="discovery-privacy" className="mt-2 text-xs text-muted-foreground">Chat text may be sent to Groq for discovery.</p>
         </form>
       </main>
-      <CartSummary cart={liveCart} />
+      <div className="space-y-2">
+        <CartSummary cart={liveCart} disabled={cartDisabled} stale={staleCart} edit={edit} notice={cartNotice} />
+        {staleCart && <Button variant="outline" onClick={refreshCart}>Refresh cart</Button>}
+        {swap && <Button variant="outline" onClick={() => { setSwap(null); setCartNotice(""); }}>Keep current dish</Button>}
+      </div>
+      <AlertDialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Replace your current cart?</AlertDialogTitle>
+            <AlertDialogDescription>Your current dishes will be removed and replaced with {replacement?.offer.best.name} from {replacement?.offer.restaurant.name}.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep existing cart</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              if (replacement) void changeCart({ action: "add", args: { dish_id: replacement.offer.best.dish_id,
+                expected_version: replacement.version, replace_cart: true } });
+            }}>Replace cart</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

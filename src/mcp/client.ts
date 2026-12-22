@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { discoveryTools, type DiscoveryTool } from "../contracts/discovery";
+import { discoveryTools } from "../contracts/discovery";
+import { cartTools } from "../contracts/cart";
 
-type ToolInput<Name extends DiscoveryTool> = z.input<(typeof discoveryTools)[Name]["input"]>;
-type ToolOutput<Name extends DiscoveryTool> = z.output<(typeof discoveryTools)[Name]["output"]>;
+const tools = { ...discoveryTools, ...cartTools };
+type ToolName = keyof typeof tools;
+type ToolInput<Name extends ToolName> = z.input<(typeof tools)[Name]["input"]>;
+type ToolOutput<Name extends ToolName> = z.output<(typeof tools)[Name]["output"]>;
 
 function schemaBody(schema: object) {
   return Object.fromEntries(Object.entries(schema).filter(([key]) => key !== "$schema"));
@@ -32,10 +35,10 @@ export async function openDiscoveryClient(
   try {
     await client.connect(transport);
     const discovery = await client.listTools(undefined, { timeout: 5_000, signal: options.signal });
-    for (const name of Object.keys(discoveryTools) as DiscoveryTool[]) {
+    for (const name of Object.keys(tools) as ToolName[]) {
       const advertised = discovery.tools.find((tool) => tool.name === name);
-      const expectedInput = z.toJSONSchema(discoveryTools[name].input, { io: "input" });
-      const expectedOutput = z.toJSONSchema(discoveryTools[name].output);
+      const expectedInput = z.toJSONSchema(tools[name].input, { io: "input" });
+      const expectedOutput = z.toJSONSchema(tools[name].output);
       if (
         !advertised?.outputSchema
         || !isDeepStrictEqual(schemaBody(advertised.inputSchema), schemaBody(expectedInput))
@@ -51,10 +54,10 @@ export async function openDiscoveryClient(
 
   return {
     era: client.getProtocolEra(),
-    async call<Name extends DiscoveryTool>(name: Name, args: ToolInput<Name>): Promise<ToolOutput<Name>> {
-      const input = discoveryTools[name].input.parse(args);
+    async call<Name extends ToolName>(name: Name, args: ToolInput<Name>): Promise<ToolOutput<Name>> {
+      const input = tools[name].input.parse(args);
       const result = await client.callTool({ name, arguments: input }, { timeout: 7_000, signal: options.signal });
-      return discoveryTools[name].output.parse(result.structuredContent) as ToolOutput<Name>;
+      return tools[name].output.parse(result.structuredContent) as ToolOutput<Name>;
     },
     close: () => client.close(),
   };

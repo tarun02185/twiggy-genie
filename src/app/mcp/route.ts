@@ -34,7 +34,7 @@ async function handle(request: Request): Promise<Response> {
       return problem(429, "RATE_LIMITED", "Try again after the current window.", { "Retry-After": String(rate.retryAfter) });
     }
     const traceId = z.uuid().safeParse(request.headers.get("x-twiggy-trace")).data ?? randomUUID();
-    const handler = createMcpHandler(() => createDiscoveryServer(db, principal.ownerId, traceId), {
+    const handler = createMcpHandler(() => createDiscoveryServer(db, principal, traceId), {
       legacy: "stateless",
       maxRequestBodySize: 64 * 1024,
       logger: {},

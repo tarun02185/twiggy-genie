@@ -15,6 +15,13 @@
       "when": 1797962312757,
       "tag": "0001_p03_durable_discovery",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797968807937,
+      "tag": "0002_p04_cart",
+      "breakpoints": true
     }
   ]
 }

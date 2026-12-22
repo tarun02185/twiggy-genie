@@ -22,7 +22,10 @@ export const conversationState = z.strictObject({
   soft: z.strictObject({ spice: z.literal("hot").optional() }),
   choices: z.array(dishIdSchema).max(3),
   focus: dishIdSchema.nullable(),
-  pending: z.null(),
+  pending: z.strictObject({
+    kind: z.literal("switch"), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
+    version: z.number().int().nonnegative(), sessionId: z.string(), expiresAt: z.number().int(),
+  }).nullable(),
   reviewId: z.uuid().nullable(),
   lastOrderId: z.uuid().nullable(),
   locale: z.enum(["en", "hi-Latn"]),

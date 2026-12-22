@@ -78,7 +78,7 @@ export const toolErrorSchema = z.strictObject({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 
-function envelope<S extends z.ZodType>(data: S) {
+export function envelope<S extends z.ZodType>(data: S) {
   return z.strictObject({ ok: z.boolean(), data: data.optional(), error: toolErrorSchema.optional() })
     .refine((value) => value.ok
       ? value.data !== undefined && value.error === undefined

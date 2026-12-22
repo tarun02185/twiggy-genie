@@ -1,7 +1,9 @@
 import { applyHardFilters, discoveryConstraints, safeUserText } from "../../../ai/discovery-input";
 import { runDiscovery } from "../../../ai/discovery-workflow";
 import { chatInput, type ChatEvents, type ChatResult, type ToolTrace, type ToolUsage, type TurnStatus } from "../../../contracts/chat";
-import { claimTurn, finishTurn } from "../../../db/repositories/conversations";
+import { claimTurn, finishTurn, getConversation } from "../../../db/repositories/conversations";
+import { openDiscoveryClient } from "../../../mcp/client";
+import { configuredMcpEndpoint } from "../../../mcp/endpoint";
 import { ChatError, chatProblem, getChatContext } from "../../../server/chat-context";
 import { issueDiscoveryCredential } from "../../../server/credentials";
 import { problem, readJson } from "../../../server/http";
@@ -58,8 +60,8 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) throw new ChatError(400, "INVALID_INPUT", "Send a valid conversation request of at most 2,000 characters.");
     const input = parsed.data;
     const context = await getChatContext(request, true);
-    if (input.selection || input.review_id || input.stage_nonce) {
-      throw new ChatError(422, "ACTION_UNAVAILABLE", "This discovery session supports text searches.");
+    if ((input.selection && input.selection.kind !== "menu") || input.review_id || input.stage_nonce) {
+      throw new ChatError(422, "ACTION_UNAVAILABLE", "Choose an available conversation action.");
     }
     const limit = await consumeRateWindow(context.db, "chat", context.ownerId, 20);
     if (!limit.allowed) return problem(429, "RATE_LIMITED", "Try again after the current window.", { "Retry-After": String(limit.retryAfter) });
@@ -85,10 +87,9 @@ export async function POST(request: Request): Promise<Response> {
           const bearer = context.mode === "eval"
             ? context.bearer : await issueDiscoveryCredential(context.db, context.ownerId, context.sessionId, claim.turn.conversationId);
           if (!bearer) throw new ChatError(401, "UNAUTHENTICATED", "Sign in again to continue.");
-          const outcome = await runDiscovery({
-            text, constraints: hard, bearer, signal, traceId: claim.turn.id,
-            emit: (trace) => { tools.push(trace); emit("tool", trace); },
-          });
+          const trace = (event: ToolTrace) => { tools.push(event); emit("tool", event); };
+          const outcome = input.selection ? await runMenu(input.selection.ref, hard, bearer, trace, signal, context, claim.turn.conversationId)
+            : await runDiscovery({ text, constraints: hard, bearer, signal, traceId: claim.turn.id, emit: trace });
           output = outcome.result;
           assistant = outcome.assistant;
           usage = outcome.usage;
@@ -116,5 +117,28 @@ export async function POST(request: Request): Promise<Response> {
     });
   } catch (error) {
     return chatProblem(error);
+  }
+}
+
+async function runMenu(
+  ref: string, filters: ReturnType<typeof applyHardFilters>, bearer: string, emit: (trace: ToolTrace) => void,
+  signal: AbortSignal, context: Awaited<ReturnType<typeof getChatContext>>, conversationId: string,
+) {
+  const detail = await getConversation(context, conversationId);
+  const visible = detail.turns.flatMap((turn) => turn.result?.offers ?? []).find((offer) => offer.best.dish_id === ref);
+  if (!visible) throw new ChatError(404, "NOT_FOUND", "Search for this restaurant again to open its menu.");
+  const client = await openDiscoveryClient(configuredMcpEndpoint(), bearer, { signal });
+  try {
+    const started = Date.now();
+    emit({ name: "get_menu", phase: "start" });
+    const response = await client.call("get_menu", { restaurant_id: visible.restaurant.restaurant_id, filters, limit: 3 });
+    emit({ name: "get_menu", phase: "end", elapsed_ms: Date.now() - started, code: response.error?.code ?? "OK" });
+    const offers = response.data?.dishes.map((best) => ({ best, restaurant: response.data!.restaurant })) ?? [];
+    const result: ChatResult = { offers, cart: null, error: response.error ?? null };
+    const assistant = response.error?.message
+      ?? (offers.length ? `Matching dishes from ${visible.restaurant.name}.` : "No dishes from this menu match your current filters.");
+    return { result, assistant, usage: { models: [] } };
+  } finally {
+    await client.close();
   }
 }

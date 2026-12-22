@@ -45,13 +45,14 @@ export async function resolveEvaluationPrincipal(db: Database, token: string) {
   return row ? { ...row, kind: "eval" as const } : null;
 }
 
-export async function issueDiscoveryCredential(db: Database, ownerId: string, sessionId: string, conversationId: string) {
+export async function issueDiscoveryCredential(db: Database, ownerId: string, sessionId: string, conversationId?: string) {
   const token = `tg_genie_${randomBytes(32).toString("base64url")}`;
   return db.transaction(async (tx) => {
     const [active] = await tx.select({ id: profiles.id }).from(profiles)
       .innerJoin(session, and(eq(session.userId, profiles.authUserId), eq(session.id, sessionId)))
-      .innerJoin(conversations, and(eq(conversations.ownerId, profiles.id), eq(conversations.id, conversationId)))
-      .where(and(eq(profiles.id, ownerId), eq(profiles.kind, "web"), gt(session.expiresAt, sql`statement_timestamp()`)))
+      .leftJoin(conversations, and(eq(conversations.ownerId, profiles.id), conversationId ? eq(conversations.id, conversationId) : sql`false`))
+      .where(and(eq(profiles.id, ownerId), eq(profiles.kind, "web"), gt(session.expiresAt, sql`statement_timestamp()`),
+        conversationId ? eq(conversations.id, conversationId) : undefined))
       .for("share", { of: session });
     if (!active) return null;
     await tx.insert(credentials).values({
@@ -67,11 +68,13 @@ export async function resolveDiscoveryPrincipal(db: Database, token: string) {
     const evalPrincipal = await resolveEvaluationPrincipal(db, token);
     return evalPrincipal && { ...evalPrincipal, allowed: true };
   }
-  const [row] = await db.select({ ownerId: profiles.id, credentialId: credentials.id, scope: credentials.scope })
+  const [row] = await db.select({
+    ownerId: profiles.id, credentialId: credentials.id, scope: credentials.scope,
+    conversationId: credentials.conversationId, sessionId: credentials.sessionId,
+  })
     .from(credentials)
     .innerJoin(profiles, and(eq(credentials.ownerId, profiles.id), eq(profiles.kind, "web")))
     .innerJoin(session, and(eq(credentials.sessionId, session.id), eq(session.userId, profiles.authUserId)))
-    .innerJoin(conversations, and(eq(credentials.conversationId, conversations.id), eq(conversations.ownerId, profiles.id)))
     .where(and(
       eq(credentials.digest, digestCredential(token)), eq(credentials.kind, "genie"),
       isNull(credentials.revokedAt), gt(credentials.expiresAt, sql`statement_timestamp()`),
@@ -79,3 +82,5 @@ export async function resolveDiscoveryPrincipal(db: Database, token: string) {
     ));
   return row ? { ...row, kind: "genie" as const, allowed: row.scope === "standard" } : null;
 }
+
+export type McpPrincipal = NonNullable<Awaited<ReturnType<typeof resolveDiscoveryPrincipal>>>;

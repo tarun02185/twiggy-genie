@@ -46,7 +46,7 @@ test("discovery streams real MCP results and reloads only the owner's conversati
         }).onConflictDoNothing();
         await tx.insert(dishes).values({
           id: "D9841", restaurantId: "R984", name: "Vegetable Dosa", vegType: "veg", jainFriendly: false,
-          allergens: [], spiceLevel: 2, pricePaise: 22000, prepMinutes: 12, rating: 4.4,
+          allergens: [], spiceLevel: 2, pricePaise: 22000, prepMinutes: 12, rating: 5,
         }).onConflictDoNothing();
       });
       fixtureAdded = true;
@@ -72,6 +72,21 @@ test("discovery streams real MCP results and reloads only the owner's conversati
     await page.reload();
     await expect(page.getByText("Show vegetarian dosas in Bengaluru")).toBeVisible();
     await expect(page.getByRole("list", { name: "Matching dishes" })).toBeVisible();
+    if (!live) {
+      const fixture = page.getByRole("list", { name: "Matching dishes" }).getByRole("listitem")
+        .filter({ hasText: "Browser Test Dosa House" });
+      await fixture.getByRole("button", { name: "View menu" }).click();
+      const menu = page.getByRole("list", { name: "Matching dishes" }).last();
+      await expect(page.getByText("Matching dishes from Browser Test Dosa House.")).toBeVisible();
+      await menu.getByRole("button", { name: "Add to cart" }).click();
+      await expect(page.getByText("1 × Vegetable Dosa")).toBeVisible();
+      await page.getByRole("button", { name: "Increase Vegetable Dosa quantity" }).click();
+      await expect(page.getByText("2 × Vegetable Dosa")).toBeVisible();
+      await page.reload();
+      await expect(page.getByText("2 × Vegetable Dosa")).toBeVisible();
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await expect(page.getByText("Your cart is empty.")).toBeVisible();
+    }
     const second = await browser.newContext({ baseURL });
     try {
       const other = await second.newPage();
