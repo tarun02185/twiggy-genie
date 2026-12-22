@@ -1,0 +1,16 @@
+import { expect, it } from "vitest";
+import { applyHardFilters, discoveryConstraints, safeUserText } from "../../src/ai/discovery-input";
+
+it("preserves strict budget, inclusive delivery time and allergens with punctuation", () => {
+  const result = discoveryConstraints("Spicy vegetarian dosas under ₹300, arrives in 30 minutes, no peanuts.");
+  expect(result).toEqual({ hard: { max_total: 299, max_eta: 30, min_spice: 4, diet: "veg", avoid: ["peanut"] } });
+  expect(applyHardFilters({ max_total: 500, max_eta: 45, diet: "nonveg", avoid: ["egg"] }, result.hard))
+    .toMatchObject({ max_total: 299, max_eta: 30, diet: "veg", avoid: ["egg", "peanut"] });
+});
+
+it("redacts saved addresses, contact details and bearer values before storing or prompting", () => {
+  const safe = safeUserText("Dosa at 14 Test (West) Road, email diner@example.com. Bearer sample-token", "14 Test (West) Road");
+  expect(safe).toBe("Dosa at [address], email [email]. [credential]");
+  expect(discoveryConstraints("Show idli without nuts.").clarify).toBeTruthy();
+  expect(discoveryConstraints("Show idli under ₹ 20.5.").clarify).toBeTruthy();
+});

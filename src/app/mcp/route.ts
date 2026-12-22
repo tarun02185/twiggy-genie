@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getDatabase } from "../../db/client";
 import { configuredMcpEndpoint } from "../../mcp/endpoint";
 import { createDiscoveryServer } from "../../mcp/server";
-import { resolveEvaluationPrincipal } from "../../server/credentials";
+import { resolveDiscoveryPrincipal } from "../../server/credentials";
 import { problem } from "../../server/http";
 import { consumeRateWindow } from "../../server/rate";
 
@@ -24,8 +24,9 @@ async function handle(request: Request): Promise<Response> {
     });
     if (!bearer) return unauthenticated();
     const db = getDatabase();
-    const principal = await resolveEvaluationPrincipal(db, bearer);
+    const principal = await resolveDiscoveryPrincipal(db, bearer);
     if (!principal) return unauthenticated();
+    if (!principal.allowed) return problem(403, "SCOPE_DENIED", "This credential cannot use discovery tools.");
     if (request.method !== "POST") return problem(405, "METHOD_NOT_ALLOWED", "Use POST for MCP exchange.", { Allow: "POST" });
 
     const rate = await consumeRateWindow(db, "mcp", principal.credentialId, 180);

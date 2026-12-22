@@ -1,11 +1,12 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, check, customType, index, integer, numeric, pgTable, primaryKey, text, timestamp, uuid,
+  bigint, check, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, uuid,
 } from "drizzle-orm/pg-core";
 import type { Allergen, City, Diet } from "../../contracts/identity";
 import { session, user } from "./auth";
+import { bytea } from "./bytes";
+import { conversations } from "./conversations";
 
-const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 const utc = (name: string) => timestamp(name, { withTimezone: true });
 
 export const profiles = pgTable("profiles", {
@@ -48,6 +49,10 @@ export const credentials = pgTable("credentials", {
 }, (table) => [
   index("credentials_owner_kind_idx").on(table.ownerId, table.kind),
   index("credentials_expires_at_idx").on(table.expiresAt),
+  foreignKey({
+    name: "credentials_owner_conversation_fk", columns: [table.ownerId, table.conversationId],
+    foreignColumns: [conversations.ownerId, conversations.id],
+  }).onDelete("cascade"),
   check("credentials_scope_check", sql`(
     (${table.kind} = 'genie' AND ${table.sessionId} IS NOT NULL AND
       ((${table.scope} = 'standard' AND ${table.reviewId} IS NULL) OR

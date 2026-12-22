@@ -1,5 +1,9 @@
-export function safeAccountReturn(value: unknown): "/profile" | "/genie" | null {
-  return value === "/profile" || value === "/genie" ? value : null;
+import { z } from "zod";
+
+export function safeAccountReturn(value: unknown): string | null {
+  if (value === "/profile" || value === "/genie") return value;
+  if (typeof value === "string" && value.startsWith("/genie/") && z.uuid().safeParse(value.slice(7)).success) return value;
+  return null;
 }
 
 export function accountEntry(path: "/login" | "/signup" | "/onboarding", next: string | null): string {

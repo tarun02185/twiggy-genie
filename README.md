@@ -57,6 +57,21 @@ npm run test:e2e
 
 The identity tests create disposable accounts and evaluation profiles in that test database. Local catalogue verification additionally runs the documented audit and seed twice using the supplied dataset.
 
+## Discovery and Genie chat
+
+With the catalogue seeded and `GROQ_API_KEY` set privately in `.env.local`, sign in, complete a profile, and open Genie. Genie streams a tool trace, verified catalogue matches, and the current cart. Conversations can be reopened after reload. Discovery uses the same authenticated MCP endpoint for Genie and external clients.
+
+Use a fresh evaluation bearer for an external discovery session. A successful request to `POST /api/eval/token` returns exactly one `token`. Set it as the Bearer authorization header in MCP Inspector and connect over Streamable HTTP to the configured `/mcp` URL.
+
+```powershell
+$env:BASE_URL = "http://localhost:3000"
+$body = @{diet="veg"; allergens=@("peanuts"); city="Bengaluru"; budget=500} | ConvertTo-Json
+$evaluation = Invoke-RestMethod -Method Post -Uri "$env:BASE_URL/api/eval/token" -ContentType "application/json" -Body $body
+npm run smoke -- --phase discovery --base-url $env:BASE_URL
+```
+
+P03 exposes `search_restaurants`, `get_menu`, and `view_cart` for discovery. The smoke verifies the legacy and modern protocol modes with the pinned MCP 2.6.0 SDK. The CI browser test uses a deterministic model fixture alongside real PostgreSQL and the HTTP MCP transport. With the organizer catalogue loaded into the isolated test database, set `TWIGGY_LIVE_BROWSER=1` to run that browser check with the configured Groq model.
+
 ## Deployment
 
 Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. The deployed shell should respond on the stable URL without an interstitial login page.

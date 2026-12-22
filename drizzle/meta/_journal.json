@@ -8,6 +8,13 @@
       "when": 1797959444551,
       "tag": "0000_p02_identity_catalogue",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797962312757,
+      "tag": "0001_p03_durable_discovery",
+      "breakpoints": true
     }
   ]
 }

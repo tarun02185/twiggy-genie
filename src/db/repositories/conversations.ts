@@ -1,0 +1,179 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, gt, lt, lte, or, sql } from "drizzle-orm";
+import {
+  chatResult, conversationState, toolTrace, toolUsage,
+  type ChatInput, type ChatResult, type ConversationState, type PublicTurn, type ToolTrace, type ToolUsage, type TurnStatus,
+} from "../../contracts/chat";
+import { ChatError, type ChatContext } from "../../server/chat-context";
+import type { Database } from "../client";
+import { carts, conversations, profiles, turns } from "../schema";
+
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type ConversationRow = typeof conversations.$inferSelect;
+type TurnRow = typeof turns.$inferSelect;
+
+const missing = () => new ChatError(404, "NOT_FOUND", "That conversation is unavailable.");
+const roomScope = (ownerId: string, id: string) => and(eq(conversations.ownerId, ownerId), eq(conversations.id, id));
+const turnScope = (ownerId: string, id: string) => and(eq(turns.ownerId, ownerId), eq(turns.conversationId, id));
+const interrupted: ChatResult = {
+  offers: [], cart: null,
+  error: { code: "TURN_INTERRUPTED", message: "That search was interrupted. Send a new request to try again.", retryable: true },
+};
+
+export function initialState(context: Pick<ChatContext, "profileRevision" | "cartVersion">): ConversationState {
+  return {
+    schemaVersion: 1, profileRevision: context.profileRevision, cartVersion: context.cartVersion,
+    hard: {}, soft: {}, choices: [], focus: null, pending: null, reviewId: null, lastOrderId: null, locale: "en",
+  };
+}
+
+function currentState(context: ChatContext, state: unknown): ConversationState {
+  const saved = conversationState.safeParse(state);
+  if (!saved.success) throw new ChatError(409, "STALE_CONVERSATION", "Start a new conversation to continue.");
+  if (saved.data.profileRevision !== context.profileRevision || saved.data.cartVersion !== context.cartVersion) {
+    return { ...initialState(context), hard: saved.data.hard };
+  }
+  return saved.data;
+}
+
+function publicTurn(row: TurnRow): PublicTurn {
+  return {
+    id: row.id, user_text: row.userText, status: row.status,
+    assistant_text: row.assistantText, result: row.result ? chatResult.parse(row.result) : null,
+    tool_summary: toolTrace.array().parse(row.toolSummary),
+  };
+}
+
+async function ownedRoom(tx: Transaction, ownerId: string, id: string): Promise<ConversationRow> {
+  const [room] = await tx.select().from(conversations).where(roomScope(ownerId, id)).for("update");
+  if (!room) throw missing();
+  const [expired] = await tx.update(turns).set({
+    status: "interrupted", leaseUntil: null, finishedAt: sql`clock_timestamp()`, result: interrupted,
+  }).where(and(turnScope(ownerId, id), eq(turns.status, "running"), lte(turns.leaseUntil, sql`clock_timestamp()`))).returning({ id: turns.id });
+  if (!expired) return room;
+  const [updated] = await tx.update(conversations).set({
+    revision: room.revision + 1,
+    state: { ...conversationState.parse(room.state), pending: null },
+    updatedAt: sql`clock_timestamp()`,
+  }).where(roomScope(ownerId, id)).returning();
+  return updated;
+}
+
+export async function newConversation(context: ChatContext) {
+  const [row] = await context.db.insert(conversations).values({
+    ownerId: context.ownerId, title: "New conversation", state: initialState(context),
+  }).returning({ id: conversations.id, revision: conversations.revision });
+  return row;
+}
+
+export async function listConversations(context: ChatContext, cursor?: string) {
+  const scope = eq(conversations.ownerId, context.ownerId);
+  const [boundary] = cursor ? await context.db.select().from(conversations).where(roomScope(context.ownerId, cursor)) : [];
+  if (cursor && !boundary) throw missing();
+  const rows = await context.db.select({
+    id: conversations.id, title: conversations.title, revision: conversations.revision, updated_at: conversations.updatedAt,
+  }).from(conversations)
+    .where(and(scope, boundary ? or(
+      lt(conversations.updatedAt, boundary.updatedAt),
+      and(eq(conversations.updatedAt, boundary.updatedAt), lt(conversations.id, boundary.id)),
+    ) : undefined))
+    .orderBy(desc(conversations.updatedAt), desc(conversations.id)).limit(21);
+  return { conversations: rows.slice(0, 20), next_cursor: rows.length > 20 ? rows[19].id : null };
+}
+
+export function getConversation(context: ChatContext, id: string, cursor?: string) {
+  return context.db.transaction(async (tx) => {
+    const row = await ownedRoom(tx, context.ownerId, id);
+    const scope = turnScope(context.ownerId, id);
+    const [boundary] = cursor ? await tx.select().from(turns).where(and(scope, eq(turns.id, cursor))) : [];
+    if (cursor && !boundary) throw missing();
+    const rows = await tx.select().from(turns).where(and(scope, boundary ? or(
+      lt(turns.createdAt, boundary.createdAt),
+      and(eq(turns.createdAt, boundary.createdAt), lt(turns.id, boundary.id)),
+    ) : undefined)).orderBy(desc(turns.createdAt), desc(turns.id)).limit(21);
+    const detail = {
+      id: row.id,
+      revision: row.revision,
+      state: currentState(context, row.state),
+      turns: rows.slice(0, 20).reverse().map(publicTurn),
+      next_cursor: rows.length > 20 ? rows[19].id : null,
+    };
+    if (context.mode === "web") return detail;
+
+    const evidenceRows = await tx.select({ usage: turns.usage, tools: turns.toolSummary }).from(turns).where(scope);
+    return {
+      ...detail,
+      evidence: {
+        // The discovery deployment creates no orders and has no order tools.
+        order_count: 0, cart_version: context.cartVersion, last_order_id: null,
+        turn_usage: { models: evidenceRows.flatMap((entry) => toolUsage.parse(entry.usage).models) },
+        tool_count: evidenceRows.reduce((sum, entry) => sum + entry.tools.filter((tool) => tool.phase === "start").length, 0),
+      },
+    };
+  });
+}
+
+export function claimTurn(context: ChatContext, input: ChatInput, safeText: string) {
+  const digest = createHash("sha256").update(JSON.stringify(input)).digest();
+  return context.db.transaction(async (tx) => {
+    const room = await ownedRoom(tx, context.ownerId, input.conversation_id);
+    const scope = turnScope(context.ownerId, room.id);
+    const [previous] = await tx.select().from(turns).where(and(scope, eq(turns.clientId, input.client_id)));
+    if (previous) {
+      if (!previous.inputDigest.equals(digest)) return { kind: "error", error: new ChatError(409, "KEY_REUSE", "That request ID was used with different input.") } as const;
+      if (previous.status === "running") return { kind: "error", error: new ChatError(409, "TURN_BUSY", "That search is still running.") } as const;
+      return { kind: "replay", row: publicTurn(previous), revision: previous.baseRevision + 1 } as const;
+    }
+    if (room.revision !== input.revision) return {
+      kind: "error",
+      error: new ChatError(409, "STALE_CONVERSATION", "Reload the conversation before trying again.", { revision: room.revision }),
+    } as const;
+    const [running] = await tx.select({ id: turns.id }).from(turns).where(and(scope, eq(turns.status, "running")));
+    if (running) return { kind: "error", error: new ChatError(409, "TURN_BUSY", "Another search is already running in this conversation.") } as const;
+    const state = currentState(context, room.state);
+    const [turn] = await tx.insert(turns).values({
+      ownerId: context.ownerId, conversationId: room.id, clientId: input.client_id, baseRevision: room.revision,
+      inputDigest: digest, userText: safeText, status: "running",
+      leaseUntil: sql`clock_timestamp() + interval '45 seconds'`,
+    }).returning();
+    return { kind: "new", turn, state, revision: room.revision } as const;
+  });
+}
+
+export function finishTurn(context: ChatContext, turn: TurnRow, result: {
+  status: Exclude<TurnStatus, "running">; assistantText: string | null; output: ChatResult;
+  tools: ToolTrace[]; usage: ToolUsage; state: ConversationState;
+}) {
+  return context.db.transaction(async (tx) => {
+    const scope = roomScope(context.ownerId, turn.conversationId);
+    const [room] = await tx.select({ revision: conversations.revision }).from(conversations).where(scope).for("update");
+    if (!room || room.revision !== turn.baseRevision || !turn.leaseUntil) return null;
+    const [current] = await tx.select({ profileRevision: profiles.revision, cartVersion: carts.version })
+      .from(profiles).leftJoin(carts, eq(carts.ownerId, profiles.id)).where(eq(profiles.id, context.ownerId));
+    if (!current) return null;
+    const currentCartVersion = current.cartVersion ?? 0;
+    const changed = current.profileRevision !== result.state.profileRevision || currentCartVersion !== result.state.cartVersion;
+    const actual = changed ? {
+      ...result,
+      assistantText: "Your profile or cart changed during the search. Try again with the current settings.",
+      output: { offers: [], cart: null, error: { code: "STALE_CONTEXT", message: "Review your current settings and try again.", retryable: false } },
+      state: { ...initialState({ profileRevision: current.profileRevision, cartVersion: currentCartVersion }), hard: result.state.hard },
+      status: "failed" as const,
+    } : result;
+    const [saved] = await tx.update(turns).set({
+      status: actual.status, assistantText: actual.assistantText, result: actual.output, toolSummary: actual.tools,
+      usage: actual.usage, leaseUntil: null, finishedAt: sql`clock_timestamp()`,
+    }).where(and(
+      turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
+      eq(turns.leaseUntil, turn.leaseUntil), gt(turns.leaseUntil, sql`clock_timestamp()`),
+    )).returning({ id: turns.id });
+    if (!saved) return null;
+    const revision = room.revision + 1;
+    const firstOffer = actual.output.offers[0];
+    await tx.update(conversations).set({
+      state: actual.state, revision, updatedAt: sql`clock_timestamp()`,
+      ...(room.revision === 0 && firstOffer ? { title: firstOffer.best.name.slice(0, 72) } : {}),
+    }).where(scope);
+    return { revision, output: actual.output, assistant: actual.assistantText };
+  });
+}

@@ -32,6 +32,9 @@ it("trims the street address and requires a coordinate pair", () => {
 it("only preserves supported local account return paths", () => {
   expect(safeAccountReturn("/profile")).toBe("/profile");
   expect(safeAccountReturn("/genie")).toBe("/genie");
+  const thread = "/genie/52113dcd-d2af-4603-a755-55a011099d68";
+  expect(safeAccountReturn(thread)).toBe(thread);
+  expect(safeAccountReturn(`${thread}?next=/profile`)).toBeNull();
   expect(safeAccountReturn("//elsewhere.example/profile")).toBeNull();
   expect(safeAccountReturn("https://elsewhere.example/profile")).toBeNull();
 });
