@@ -1,5 +1,6 @@
 import { and, eq, gt, sql } from "drizzle-orm";
 import { haversineKm } from "../../commerce/distance";
+import { invalidatePreviews } from "../../commerce/preview-state";
 import type { BrowserProfile, ProfileInput } from "../../contracts/identity";
 import type { BrowserPrincipal } from "../../server/auth";
 import type { Database } from "../client";
@@ -81,6 +82,7 @@ export async function saveProfile(db: Database, principal: BrowserPrincipal, inp
         }).returning();
 
     await transaction.insert(carts).values({ ownerId: saved.id }).onConflictDoNothing();
+    if (existing) await invalidatePreviews(transaction, saved.id);
     return { status: "saved", profile: toBrowserProfile(saved) } as const;
   });
 }

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { EvaluationProfileInput } from "../contracts/identity";
 import type { Database } from "../db/client";
-import { carts, conversations, credentials, profiles, session } from "../db/schema";
+import { carts, conversations, credentials, previews, profiles, session } from "../db/schema";
+import type { Transaction } from "../commerce/catalogue";
 
 export function digestCredential(token: string): Buffer {
   return createHash("sha256").update(token).digest();
@@ -64,13 +65,20 @@ export async function issueDiscoveryCredential(db: Database, ownerId: string, se
 }
 
 export async function resolveDiscoveryPrincipal(db: Database, token: string) {
+  if (/^tg_personal_[A-Za-z0-9_-]{43}$/.test(token)) {
+    const [row] = await db.select({ ownerId: profiles.id, credentialId: credentials.id })
+      .from(credentials).innerJoin(profiles, and(eq(credentials.ownerId, profiles.id), eq(profiles.kind, "web")))
+      .where(and(eq(credentials.digest, digestCredential(token)), eq(credentials.kind, "personal"),
+        eq(credentials.scope, "personal"), isNull(credentials.revokedAt), gt(credentials.expiresAt, sql`clock_timestamp()`)));
+    return row ? { ...row, kind: "personal" as const, allowed: true } : null;
+  }
   if (!/^tg_genie_[A-Za-z0-9_-]{43}$/.test(token)) {
     const evalPrincipal = await resolveEvaluationPrincipal(db, token);
     return evalPrincipal && { ...evalPrincipal, allowed: true };
   }
   const [row] = await db.select({
     ownerId: profiles.id, credentialId: credentials.id, scope: credentials.scope,
-    conversationId: credentials.conversationId, sessionId: credentials.sessionId,
+    conversationId: credentials.conversationId, sessionId: credentials.sessionId, reviewId: credentials.reviewId,
   })
     .from(credentials)
     .innerJoin(profiles, and(eq(credentials.ownerId, profiles.id), eq(profiles.kind, "web")))
@@ -80,7 +88,46 @@ export async function resolveDiscoveryPrincipal(db: Database, token: string) {
       isNull(credentials.revokedAt), gt(credentials.expiresAt, sql`statement_timestamp()`),
       gt(session.expiresAt, sql`statement_timestamp()`),
     ));
-  return row ? { ...row, kind: "genie" as const, allowed: row.scope === "standard" } : null;
+  return row ? { ...row, kind: "genie" as const, allowed: row.scope === "standard" || row.scope === "place" } : null;
 }
 
 export type McpPrincipal = NonNullable<Awaited<ReturnType<typeof resolveDiscoveryPrincipal>>>;
+
+export async function liveSession(tx: Transaction, ownerId: string, sessionId: string) {
+  const [row] = await tx.select({ id: session.id }).from(session)
+    .innerJoin(profiles, eq(profiles.authUserId, session.userId))
+    .where(and(eq(profiles.id, ownerId), eq(session.id, sessionId), gt(session.expiresAt, sql`clock_timestamp()`)))
+    .for("share", { of: session });
+  return Boolean(row);
+}
+
+export async function liveCredential(tx: Transaction, principal: McpPrincipal) {
+  if (principal.kind === "genie" && (!principal.sessionId || !await liveSession(tx, principal.ownerId, principal.sessionId))) return false;
+  const [active] = await tx.select({ id: credentials.id }).from(credentials).where(and(
+    eq(credentials.ownerId, principal.ownerId), eq(credentials.id, principal.credentialId), eq(credentials.kind, principal.kind),
+    isNull(credentials.revokedAt), gt(credentials.expiresAt, sql`clock_timestamp()`),
+  )).for("share");
+  return Boolean(active);
+}
+
+export function genieBinding(sessionId: string, conversationId: string) {
+  return `genie:${sessionId}:${conversationId}`;
+}
+
+export async function issuePlacementCredential(db: Database, ownerId: string, sessionId: string, reviewId: string) {
+  return db.transaction(async (tx) => {
+    const [profile] = await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.id, ownerId)).for("update");
+    if (!profile || !await liveSession(tx, ownerId, sessionId)) return null;
+    const [review] = await tx.select().from(previews).where(and(
+      eq(previews.ownerId, ownerId), eq(previews.id, reviewId), eq(previews.mode, "genie"), eq(previews.status, "open"),
+      eq(previews.approved, previews.required), gt(previews.expiresAt, sql`clock_timestamp()`),
+    )).for("update");
+    if (!review?.conversationId || !review.encryptedToken || review.binding !== genieBinding(sessionId, review.conversationId)) return null;
+    const token = `tg_genie_${randomBytes(32).toString("base64url")}`;
+    await tx.insert(credentials).values({
+      ownerId, kind: "genie", scope: "place", sessionId, conversationId: review.conversationId, reviewId,
+      digest: digestCredential(token), expiresAt: sql`clock_timestamp() + interval '90 seconds'`,
+    });
+    return { token, encrypted: review.encryptedToken };
+  });
+}

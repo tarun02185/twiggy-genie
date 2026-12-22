@@ -42,5 +42,6 @@ export const browserCartAction = z.discriminatedUnion("action", [
   z.strictObject({ ...action, action: z.literal("set"), args: z.strictObject({ ...version, dish_id: dishIdSchema, quantity }) }),
   z.strictObject({ ...action, action: z.literal("remove"), args: z.strictObject({ ...version, dish_id: dishIdSchema }) }),
   z.strictObject({ ...action, action: z.literal("swap"), args: z.strictObject({ ...version, dish_id: dishIdSchema, replacement_id: dishIdSchema }) }),
+  z.strictObject({ ...action, action: z.literal("preview"), args: z.strictObject(version) }),
 ]);
 export type BrowserCartAction = z.input<typeof browserCartAction>;

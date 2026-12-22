@@ -1,13 +1,15 @@
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { discoveryTools, type DiscoveryTool } from "../contracts/discovery";
 import { cartTools, type CartTool } from "../contracts/cart";
+import { checkoutTools } from "../contracts/checkout";
 import { getMenu, searchRestaurants } from "../commerce/discovery";
 import { mutateCart, viewCart } from "../commerce/cart";
 import { CommerceError } from "../commerce/error";
+import { placeOrder, previewOrder } from "../commerce/checkout";
 import type { Database } from "../db/client";
 import type { McpPrincipal } from "../server/credentials";
 
-async function result(name: DiscoveryTool | CartTool, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
+async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTools, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
   const started = Date.now();
   let content: Record<string, unknown>;
   let code = "OK";
@@ -29,6 +31,10 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   const { ownerId } = principal;
   const server = new McpServer({ name: "twiggy-genie", version: "0.1.0" }, { logger: {} });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
+  const standard = (run: () => Promise<object>) => {
+    if (principal.kind === "genie" && principal.scope === "place") throw new CommerceError("SCOPE_DENIED", "This credential is scoped to its review.");
+    return run();
+  };
 
   server.registerTool("search_restaurants", {
     description: "Find open restaurants with a dish matching the current user's dietary needs and filters.",
@@ -54,18 +60,27 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   server.registerTool("add_to_cart", {
     description: "Add units of a dish. Only set replace_cart after the user approves replacing a different restaurant's cart.",
     inputSchema: cartTools.add_to_cart.input, outputSchema: cartTools.add_to_cart.output, annotations: writes,
-  }, (args) => result("add_to_cart", traceId, () => mutateCart(db, principal, { name: "add_to_cart", args })));
+  }, (args) => result("add_to_cart", traceId, () => standard(() => mutateCart(db, principal, { name: "add_to_cart", args }))));
   server.registerTool("update_cart_item", {
     description: "Set the absolute quantity of an existing cart item.",
     inputSchema: cartTools.update_cart_item.input, outputSchema: cartTools.update_cart_item.output, annotations: writes,
-  }, (args) => result("update_cart_item", traceId, () => mutateCart(db, principal, { name: "update_cart_item", args })));
+  }, (args) => result("update_cart_item", traceId, () => standard(() => mutateCart(db, principal, { name: "update_cart_item", args }))));
   server.registerTool("remove_from_cart", {
     description: "Remove a dish and all its units from the cart.",
     inputSchema: cartTools.remove_from_cart.input, outputSchema: cartTools.remove_from_cart.output, annotations: writes,
-  }, (args) => result("remove_from_cart", traceId, () => mutateCart(db, principal, { name: "remove_from_cart", args })));
+  }, (args) => result("remove_from_cart", traceId, () => standard(() => mutateCart(db, principal, { name: "remove_from_cart", args }))));
   server.registerTool("swap_cart_item", {
     description: "Transfer the units of one dish to another dish from the same restaurant.",
     inputSchema: cartTools.swap_cart_item.input, outputSchema: cartTools.swap_cart_item.output, annotations: writes,
-  }, (args) => result("swap_cart_item", traceId, () => mutateCart(db, principal, { name: "swap_cart_item", args })));
+  }, (args) => result("swap_cart_item", traceId, () => standard(() => mutateCart(db, principal, { name: "swap_cart_item", args }))));
+  server.registerTool("preview_order", {
+    description: "Prepare a short-lived review for the exact cart and delivery destination.",
+    inputSchema: checkoutTools.preview_order.input, outputSchema: checkoutTools.preview_order.output, annotations: writes,
+  }, (args) => result("preview_order", traceId, () => standard(() => previewOrder(db, principal, args))));
+  server.registerTool("place_order", {
+    description: "Place the reviewed simulated order after explicit approval. Personal clients must use the signed-in review page first.",
+    inputSchema: checkoutTools.place_order.input, outputSchema: checkoutTools.place_order.output,
+    annotations: { ...writes, idempotentHint: true },
+  }, (args) => result("place_order", traceId, () => placeOrder(db, principal, args)));
   return server;
 }

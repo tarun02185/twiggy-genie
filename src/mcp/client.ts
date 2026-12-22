@@ -3,8 +3,9 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { z } from "zod";
 import { discoveryTools } from "../contracts/discovery";
 import { cartTools } from "../contracts/cart";
+import { checkoutTools } from "../contracts/checkout";
 
-const tools = { ...discoveryTools, ...cartTools };
+const tools = { ...discoveryTools, ...cartTools, ...checkoutTools };
 type ToolName = keyof typeof tools;
 type ToolInput<Name extends ToolName> = z.input<(typeof tools)[Name]["input"]>;
 type ToolOutput<Name extends ToolName> = z.output<(typeof tools)[Name]["output"]>;

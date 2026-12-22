@@ -5,6 +5,7 @@ import {
 import type { Allergen, City, Diet } from "../../contracts/identity";
 import { session, user } from "./auth";
 import { bytea } from "./bytes";
+import { previews } from "./checkout";
 import { conversations } from "./conversations";
 
 const utc = (name: string) => timestamp(name, { withTimezone: true });
@@ -49,6 +50,10 @@ export const credentials = pgTable("credentials", {
 }, (table) => [
   index("credentials_owner_kind_idx").on(table.ownerId, table.kind),
   index("credentials_expires_at_idx").on(table.expiresAt),
+  foreignKey({
+    name: "credentials_owner_review_fk", columns: [table.ownerId, table.reviewId],
+    foreignColumns: [previews.ownerId, previews.id],
+  }).onDelete("cascade"),
   foreignKey({
     name: "credentials_owner_conversation_fk", columns: [table.ownerId, table.conversationId],
     foreignColumns: [conversations.ownerId, conversations.id],

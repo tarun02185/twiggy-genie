@@ -18,6 +18,7 @@ export default defineConfig({
       BETTER_AUTH_URL: baseURL,
       MCP_URL: `${baseURL}/mcp`,
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      PREVIEW_KEY: randomBytes(32).toString("base64"),
       ...(discoveryFixture ? {
         TWIGGY_E2E_FIXTURE: "1",
         LLM_PROVIDER: "fixture",

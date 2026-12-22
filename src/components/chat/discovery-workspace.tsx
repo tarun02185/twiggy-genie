@@ -9,6 +9,7 @@ import type { ConversationDetail, PublicTurn } from "../../contracts/chat";
 import type { Cart, Offer } from "../../contracts/discovery";
 import { readChatStream } from "../../lib/chat-stream";
 import { SignOut } from "../account/sign-out";
+import { ReviewCard } from "../checkout/review-card";
 import { Button } from "../ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 
@@ -126,6 +127,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   const [staleCart, setStaleCart] = useState(true);
   const [swap, setSwap] = useState<{ dishId: string; version: number } | null>(null);
   const [replacement, setReplacement] = useState<{ offer: Offer; version: number } | null>(null);
+  const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
   const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
   const retry = useRef<{ roomId: string; revision: number; clientId: string; text: string } | null>(null);
@@ -286,14 +288,18 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...command, conversation_id: roomId, client_id: crypto.randomUUID() }),
       });
-      const result = await response.json() as { data?: Cart; error?: { code: string; message: string } };
+      const result = await response.json() as { data?: Cart | { review_id: string }; error?: { code: string; message: string } };
       if (!response.ok || !result.data) {
         if (result.error?.code === "RESTAURANT_SWITCH" && offer && command.action === "add" && !command.args.replace_cart) {
           setReplacement({ offer, version: command.args.expected_version });
         } else {
           setCartNotice(result.error?.message ?? "Could not update your cart.");
         }
-        if (result.error?.code === "STALE_CART" || response.status >= 500) await refreshCart();
+        if (response.status === 409 || response.status >= 500) await refreshCart();
+        return;
+      }
+      if ("review_id" in result.data) {
+        setReviewId(result.data.review_id);
         return;
       }
       acceptCart(result.data);
@@ -388,9 +394,16 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
       </main>
       <div className="space-y-2">
         <CartSummary cart={liveCart} disabled={cartDisabled} stale={staleCart} edit={edit} notice={cartNotice} />
+        <Button className="min-h-11 w-full" disabled={cartDisabled || !liveCart?.items.length || Boolean(liveCart.blocked.length)}
+          onClick={() => { if (liveCart) void changeCart({ action: "preview", args: { expected_version: liveCart.version } }); }}>
+          Review order
+        </Button>
         {staleCart && <Button variant="outline" onClick={refreshCart}>Refresh cart</Button>}
         {swap && <Button variant="outline" onClick={() => { setSwap(null); setCartNotice(""); }}>Keep current dish</Button>}
       </div>
+      {reviewId && <div className="lg:col-start-2 lg:row-start-2">
+        <ReviewCard key={reviewId} id={reviewId} onClose={() => setReviewId(null)} onPlaced={() => void refreshCart()} />
+      </div>}
       <AlertDialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

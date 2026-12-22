@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { genieReviewId } from "../../../../commerce/checkout";
 import { browserCartAction } from "../../../../contracts/cart";
 import { conversations } from "../../../../db/schema";
 import { openDiscoveryClient } from "../../../../mcp/client";
@@ -25,6 +26,14 @@ export async function POST(request: Request) {
     if (!bearer) throw new ChatError(401, "UNAUTHENTICATED", "Sign in again to continue.");
     const client = await openDiscoveryClient(configuredMcpEndpoint(), bearer);
     try {
+      if (input.action === "preview") {
+        const preview = await client.call("preview_order", input.args);
+        if (!preview.data) {
+          return privateJson(preview, preview.error?.code === "STALE_CART" || preview.error?.code === "PREVIEW_STALE" ? 409 : preview.error?.retryable ? 503 : 422);
+        }
+        const review_id = await genieReviewId(context, preview.data.confirmation_id);
+        return privateJson({ ok: true, data: { review_id } });
+      }
       const request_id = input.client_id;
       const response = await (input.action === "view" ? client.call("view_cart", {})
         : input.action === "add" ? client.call("add_to_cart", { ...input.args, request_id })

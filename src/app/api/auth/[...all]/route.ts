@@ -1,5 +1,8 @@
+import { and, eq, sql } from "drizzle-orm";
+import { invalidatePreviews } from "../../../../commerce/preview-state";
 import { signInInput, signUpInput } from "../../../../contracts/identity";
 import { getDatabase } from "../../../../db/client";
+import { previews, profiles } from "../../../../db/schema";
 import { authOrigin, getAuth, readBrowserSession } from "../../../../server/auth";
 import { privateJson, readJson } from "../../../../server/http";
 import { consumeRateWindow, requestSubject } from "../../../../server/rate";
@@ -58,6 +61,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const headers = new Headers(request.headers);
+    const signedOut = path === signOutPath ? await readBrowserSession(headers) : null;
     headers.delete("content-length");
     headers.set("content-type", "application/json");
     const response = await getAuth().handler(new Request(new URL(path, origin), {
@@ -74,7 +78,14 @@ export async function POST(request: Request): Promise<Response> {
 
     const outgoing = new Headers();
     for (const cookie of response.headers.getSetCookie()) outgoing.append("Set-Cookie", cookie);
-    if (path === signOutPath) return privateJson({ success: true }, response.status, outgoing);
+    if (path === signOutPath) {
+      if (signedOut) await getDatabase().transaction(async (tx) => {
+        const [owner] = await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.authUserId, signedOut.user.id)).for("update");
+        if (owner) await invalidatePreviews(tx, owner.id, and(eq(previews.mode, "genie"),
+          eq(sql<string>`split_part(${previews.binding}, ':', 2)`, signedOut.session.id)));
+      });
+      return privateJson({ success: true }, response.status, outgoing);
+    }
 
     const { user } = await response.json();
     return privateJson({ user: safeUser(user) }, response.status, outgoing);

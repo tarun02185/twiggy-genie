@@ -6,10 +6,11 @@ import { conversationState } from "../contracts/chat";
 import { cartSchema, filtersSchema, type Cart, type Dish, type Filters } from "../contracts/discovery";
 import type { Database } from "../db/client";
 import { cartItems, carts, conversations, dishes, profiles, receipts } from "../db/schema";
-import type { McpPrincipal } from "../server/credentials";
+import { liveCredential, type McpPrincipal } from "../server/credentials";
 import { cityDishes, menuDish, readOnly, type Profile, type Transaction } from "./catalogue";
 import { CommerceError } from "./error";
 import { limitInr, mergeRestrictions, offerViolation } from "./policy";
+import { invalidatePreviews } from "./preview-state";
 
 const restrictions = filtersSchema.omit({ query: true });
 type Line = typeof cartItems.$inferSelect;
@@ -124,6 +125,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
   const digest = createHash("sha256").update(JSON.stringify(stableInput(args))).digest();
   const result = await db.transaction(async (tx) => {
     const { profile, basket, capThreadId } = await getBasket(tx, ownerId, true);
+    if (!await liveCredential(tx, principal)) throw new CommerceError("UNAUTHENTICATED", "This cart credential is no longer active.");
     const cartScope = eq(carts.ownerId, ownerId);
     if (args.request_id) {
       const [receipt] = await tx.select().from(receipts).where(and(
@@ -215,6 +217,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
         restaurantId: next.restaurantId, hard, capThreadId: nextCapOwner,
         version: ++checked.cart.version, updatedAt: sql`clock_timestamp()`,
       }).where(cartScope);
+      await invalidatePreviews(tx, ownerId);
       if (lines.length) await tx.insert(cartItems).values(lines.map((item) => ({
         ...item, pricePaise: prices.get(item.dishId) ?? item.pricePaise,
       })));
