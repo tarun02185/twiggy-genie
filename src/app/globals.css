@@ -1,0 +1,45 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@theme {
+  --font-sans: system-ui, "Segoe UI", "Nirmala UI", Arial, sans-serif;
+  --color-background: #faf8f5;
+  --color-foreground: #201c18;
+  --color-card: #ffffff;
+  --color-card-foreground: #201c18;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #201c18;
+  --color-primary: #b8380c;
+  --color-primary-hover: #962b08;
+  --color-primary-pressed: #782408;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #fff0e6;
+  --color-secondary-foreground: #201c18;
+  --color-muted: #eeeae5;
+  --color-muted-foreground: #5e5650;
+  --color-accent: #fff0e6;
+  --color-accent-foreground: #201c18;
+  --color-destructive: #a61b29;
+  --color-border: #e6ded6;
+  --color-input: #897b71;
+  --color-ring: #1855b5;
+  --radius-lg: 0.625rem;
+  --radius-2xl: 1rem;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    @apply font-sans;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+}

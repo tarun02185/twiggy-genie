@@ -1,0 +1,50 @@
+# Twiggy Genie
+
+Twiggy Genie is a simulated food-ordering assistant for the web and external MCP clients. Customers review the exact order before approving placement. The application shell is available locally.
+
+## Local setup
+
+Use Node.js 24 LTS and npm 11.17.0. The lockfile pins the approved stack, including Next.js 16.5.3, React 19.3.1, Tailwind CSS 4.3.5, MCP server and client 2.6.0, Zod 4.6.7, AI SDK 7.1.18 with Groq 4.0.101, Better Auth 1.7.31, Drizzle ORM 0.45.4, and node-postgres 8.23.1.
+
+```powershell
+npm ci
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+Open [localhost:3000](http://localhost:3000). The bootstrap shell requires no database or provider credentials. Fill in `.env.local` privately as those integrations are configured. Use separate Neon databases for development, integration tests, and production. The runtime uses a pooled connection and migrations use a direct connection. The server reads data from PostgreSQL once catalogue import is implemented.
+
+### Prepare the local dataset
+
+Place the organizer-supplied archive at the project root. Extract it with PowerShell so `DATA_DIR` points to `data/twiggy_genie_v1`.
+
+```powershell
+Expand-Archive -LiteralPath .\1797832421911-twiggy_genie_v1.zip -DestinationPath .\data
+```
+
+The JSON is the canonical input and the paired CSV files provide a cross-check. Keep the archive and extracted records local. PostgreSQL migrations and the repeatable import are scheduled for P02 in the [implementation plan](docs/IMPLEMENTATION_PLAN.md#bootstrap).
+
+## Verification
+
+```powershell
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+The browser check starts the production build locally and verifies the shell at mobile and desktop widths. The fixture tests run when the supplied dataset is in the default directory or when `DATA_DIR` is set in the shell. All other checks run without the dataset or credentials.
+
+## Deployment
+
+Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. The deployed shell should respond on the stable URL without an interstitial login page.
+
+## Specifications
+
+- [Product requirements](docs/PRD.md) and [technical contracts](docs/TRD.md)
+- [Application journeys](docs/APP_FLOW.md) and [interaction design](docs/UI_UX_DESIGN.md)
+- [Database schema](docs/BACKEND_SCHEMA.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md)
+
+The scaffold CLI is `create-next-app@16.5.3`. Use `shadcn@4.24.1` for UI generation and `auth@1.7.31` for the future Better Auth schema so it matches the runtime. Use the checked-in lockfile for local, CI, and Vercel installs.
