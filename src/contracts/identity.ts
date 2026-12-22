@@ -47,3 +47,26 @@ export const profileInput = z.strictObject({
 
 export type EvaluationProfileInput = z.infer<typeof evaluationProfileInput>;
 export type ProfileInput = z.infer<typeof profileInput>;
+
+const emailPassword = {
+  email: z.string().trim().pipe(z.email().max(254)),
+  password: z.string().min(8).max(128),
+};
+
+export const signInInput = z.strictObject(emailPassword);
+
+export const signUpInput = z.strictObject({
+  ...emailPassword,
+  name: z.string().trim().min(1).max(120),
+});
+
+export type BrowserProfile = {
+  city: City;
+  diet: Diet;
+  allergens: Allergen[];
+  address: string;
+  budget: number | null;
+  lat: number | null;
+  lng: number | null;
+  revision: number;
+};

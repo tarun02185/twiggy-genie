@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { testDatabaseUrl } from "../integration/database";
 
 for (const width of [360, 1440]) {
   test(`the production shell renders at ${width}px`, async ({ page }) => {
@@ -8,7 +9,8 @@ for (const width of [360, 1440]) {
 
     expect(response?.status()).toBe(200);
     await expect(page).toHaveTitle("Twiggy Genie");
-    await expect(page.getByRole("heading", { name: "Twiggy Genie" })).toBeVisible();
+    const heading = testDatabaseUrl ? "Log in" : "Twiggy Genie";
+    await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     await expect(page.locator("body")).toHaveCSS("background-color", "rgb(250, 248, 245)");
 
     const contentWidth = await page.locator("html").evaluate((html) => html.scrollWidth);

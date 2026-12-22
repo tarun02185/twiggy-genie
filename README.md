@@ -12,7 +12,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). The bootstrap shell requires no database or provider credentials. Fill in `.env.local` privately as those integrations are configured. Use separate Neon databases for development, integration tests, and production. The runtime uses a pooled connection and migrations use a direct connection. The server reads data from PostgreSQL once catalogue import is implemented.
+Open [localhost:3000](http://localhost:3000). With a configured database, guests can sign up, log in, and complete a profile. The bootstrap shell can also run without credentials. Fill in `.env.local` privately. Use separate Neon databases for development, integration tests, and production. The runtime uses `DATABASE_URL`, a pooled connection with a restricted database role. Run migrations and import from a trusted shell with `DIRECT_DATABASE_URL` and a separate database role. Keep the migration connection out of the Vercel runtime environment.
 
 ### Prepare the local dataset
 
@@ -43,7 +43,19 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The browser check starts the production build locally and verifies the shell at mobile and desktop widths. The fixture tests run when the supplied dataset is in the default directory or when `DATA_DIR` is set in the shell. All other checks run without the dataset or credentials.
+The browser check starts the production build locally and checks mobile and desktop widths. The fixture tests run when the supplied dataset is in the default directory or when `DATA_DIR` is set in the shell.
+
+To also run the identity integration and browser journey checks, set `TEST_DATABASE_URL` in the shell to a separate PostgreSQL database whose name ends in `_test`. Apply the migrations to that database first.
+
+```powershell
+$env:DIRECT_DATABASE_URL = $env:TEST_DATABASE_URL
+npm run db:migrate
+npm test -- tests/integration/identity
+npm run build
+npm run test:e2e
+```
+
+The identity tests create disposable accounts and evaluation profiles in that test database. Local catalogue verification additionally runs the documented audit and seed twice using the supplied dataset.
 
 ## Deployment
 

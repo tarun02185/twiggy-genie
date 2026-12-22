@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { evaluationProfileInput, profileInput } from "../../src/contracts/identity";
+import { safeAccountReturn } from "../../src/lib/account-navigation";
 
 const candidate = { diet: "veg", city: "Bengaluru", allergens: [" Peanuts ", "eggs", "peanut"] };
 
@@ -26,4 +27,11 @@ it("trims the street address and requires a coordinate pair", () => {
   expect(profileInput.parse({ ...candidate, address: " Sample road ", budget: null }).address).toBe("Sample road");
   expect(profileInput.safeParse({ ...candidate, address: "Sample road", lat: 0 }).success).toBe(false);
   expect(profileInput.safeParse({ ...candidate, address: "Sample road", budget: 0.5 }).success).toBe(false);
+});
+
+it("only preserves supported local account return paths", () => {
+  expect(safeAccountReturn("/profile")).toBe("/profile");
+  expect(safeAccountReturn("/genie")).toBe("/genie");
+  expect(safeAccountReturn("//elsewhere.example/profile")).toBeNull();
+  expect(safeAccountReturn("https://elsewhere.example/profile")).toBeNull();
 });
