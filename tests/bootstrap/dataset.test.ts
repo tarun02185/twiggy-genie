@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { loadCatalogue } from "../../scripts/catalogue/input";
 
 const dataDir = resolve(process.env.DATA_DIR ?? "data/twiggy_genie_v1");
 const haveDataset = process.env.DATA_DIR !== undefined || existsSync(dataDir);
@@ -20,6 +21,13 @@ function readFixture(file: keyof typeof manifest, expectedCount: number): unknow
 }
 
 describe.skipIf(!haveDataset)("provided v1 fixtures", () => {
+  it("validates both formats before accepting the catalogue", async () => {
+    const parsed = await loadCatalogue(dataDir);
+    expect(parsed.restaurants).toHaveLength(120);
+    expect(parsed.dishes).toHaveLength(3_000);
+    expect(parsed.intentCount).toBe(40);
+  });
+
   it("matches the original files and record counts", () => {
     readFixture("restaurants.json", 120);
     readFixture("dishes.json", 3000);

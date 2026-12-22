@@ -22,7 +22,15 @@ Place the organizer-supplied archive at the project root. Extract it with PowerS
 Expand-Archive -LiteralPath .\1797832421911-twiggy_genie_v1.zip -DestinationPath .\data
 ```
 
-The JSON is the canonical input and the paired CSV files provide a cross-check. Keep the archive and extracted records local. PostgreSQL migrations and the repeatable import are scheduled for P02 in the [implementation plan](docs/IMPLEMENTATION_PLAN.md#bootstrap).
+The JSON is the canonical input and the paired CSV files provide a cross-check. Keep the archive and extracted records local. With the direct connection configured, audit the supplied files, apply the schema, and import the catalogue.
+
+```powershell
+npm run data:audit
+npm run db:migrate
+npm run db:seed
+```
+
+The audit checks the three original JSON hashes and compares the normalized restaurant and dish CSV rows with the canonical records. The seed upserts by the organizer IDs in one transaction and checks the saved catalogue checksum before committing. Rerunning it with the same version preserves the checksum and user tables.
 
 ## Verification
 
@@ -47,4 +55,4 @@ Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_
 - [Application journeys](docs/APP_FLOW.md) and [interaction design](docs/UI_UX_DESIGN.md)
 - [Database schema](docs/BACKEND_SCHEMA.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md)
 
-The scaffold CLI is `create-next-app@16.5.3`. Use `shadcn@4.24.1` for UI generation and `auth@1.7.31` for the future Better Auth schema so it matches the runtime. Use the checked-in lockfile for local, CI, and Vercel installs.
+The scaffold CLI is `create-next-app@16.5.3`. The UI primitives came from `shadcn@4.24.1`, and the auth schema came from `auth@1.7.31` to match the runtime. The checked-in auth schema uses timezone-aware timestamps and a unique provider/account pair. Use the checked-in lockfile for local, CI, and Vercel installs.
