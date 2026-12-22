@@ -6,7 +6,7 @@ import {
 } from "../../contracts/chat";
 import { ChatError, type ChatContext } from "../../server/chat-context";
 import type { Database } from "../client";
-import { carts, conversations, profiles, turns } from "../schema";
+import { carts, conversations, orders, profiles, turns } from "../schema";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type ConversationRow = typeof conversations.$inferSelect;
@@ -101,11 +101,14 @@ export function getConversation(context: ChatContext, id: string, cursor?: strin
     if (context.mode === "web") return detail;
 
     const evidenceRows = await tx.select({ usage: turns.usage, tools: turns.toolSummary }).from(turns).where(scope);
+    const orderScope = eq(orders.ownerId, context.ownerId);
+    const orderCount = await tx.$count(orders, orderScope);
+    const [latest] = orderCount ? await tx.select({ id: orders.id }).from(orders).where(orderScope)
+      .orderBy(desc(orders.placedAt), desc(orders.id)).limit(1) : [];
     return {
       ...detail,
       evidence: {
-        // The discovery deployment creates no orders and has no order tools.
-        order_count: 0, cart_version: context.cartVersion, last_order_id: null,
+        order_count: orderCount, cart_version: context.cartVersion, last_order_id: latest?.id ?? null,
         turn_usage: { models: evidenceRows.flatMap((entry) => toolUsage.parse(entry.usage).models) },
         tool_count: evidenceRows.reduce((sum, entry) => sum + entry.tools.filter((tool) => tool.phase === "start").length, 0),
       },

@@ -128,6 +128,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   const [swap, setSwap] = useState<{ dishId: string; version: number } | null>(null);
   const [replacement, setReplacement] = useState<{ offer: Offer; version: number } | null>(null);
   const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
+  const [lastOrderId, setLastOrderId] = useState(initial?.state.lastOrderId ?? null);
   const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
   const retry = useRef<{ roomId: string; revision: number; clientId: string; text: string } | null>(null);
@@ -279,14 +280,21 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   type Action = Exclude<BrowserCartAction, { action: "view" }>;
   type Command = { [Key in Action["action"]]: Pick<Extract<Action, { action: Key }>, "action" | "args"> }[Action["action"]];
   async function changeCart(command: Command, offer?: Offer) {
-    if (!roomId || cartLock.current || busy || running || staleCart) return;
+    if (cartLock.current || busy || running || staleCart) return;
     cartLock.current = true;
     setCartBusy(true);
     setCartNotice("");
     try {
+      let conversationId = roomId;
+      if (!conversationId) {
+        const room = await createThread();
+        conversationId = room.id;
+        setRoomId(room.id);
+        window.history.replaceState(null, "", `/genie/${room.id}`);
+      }
       const response = await fetch("/api/cart/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...command, conversation_id: roomId, client_id: crypto.randomUUID() }),
+        body: JSON.stringify({ ...command, conversation_id: conversationId, client_id: crypto.randomUUID() }),
       });
       const result = await response.json() as { data?: Cart | { review_id: string }; error?: { code: string; message: string } };
       if (!response.ok || !result.data) {
@@ -337,7 +345,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
     }
   }
 
-  const cartDisabled = !roomId || staleCart || busy || running || cartBusy;
+  const cartDisabled = staleCart || busy || running || cartBusy;
   const offerActions = { add, menu: (offer: Offer) => void send(undefined, offer), disabled: cartDisabled, swapping: Boolean(swap) };
 
   return (
@@ -354,6 +362,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
         </nav>}
         <div className="flex flex-wrap items-center gap-3">
           <Link href="/profile" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline">Profile</Link>
+          <Link href="/orders" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline">Orders</Link>
           <SignOut />
         </div>
       </aside>
@@ -365,6 +374,11 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
         <div className="flex-1 space-y-6">
           {detail?.turns.map((turn) => <Message key={turn.id} turn={turn} actions={offerActions} />)}
           {pending && <Message turn={pending} actions={offerActions} />}
+          {lastOrderId && <p className="rounded-lg border border-border p-3">
+            Order placed. <Link href={`/orders/${lastOrderId}`} className="font-semibold text-primary underline">Track order</Link>
+          </p>}
+          {reviewId && <ReviewCard key={reviewId} id={reviewId} onClose={() => setReviewId(null)}
+            onPlaced={(id) => { setLastOrderId(id); void refreshCart(); }} />}
           {!detail?.turns.length && !pending && (
             <section className="space-y-4">
               <h2 className="text-xl font-semibold">What would you like to eat?</h2>
@@ -401,9 +415,6 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
         {staleCart && <Button variant="outline" onClick={refreshCart}>Refresh cart</Button>}
         {swap && <Button variant="outline" onClick={() => { setSwap(null); setCartNotice(""); }}>Keep current dish</Button>}
       </div>
-      {reviewId && <div className="lg:col-start-2 lg:row-start-2">
-        <ReviewCard key={reviewId} id={reviewId} onClose={() => setReviewId(null)} onPlaced={() => void refreshCart()} />
-      </div>}
       <AlertDialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { Review } from "../../contracts/checkout";
 import { Button } from "../ui/button";
 
@@ -83,7 +84,7 @@ export function ReviewCard({ id, onClose, onPlaced }: {
         {([...snapshot.restrictions.allergens, ...(snapshot.hard.avoid ?? [])].length > 0)
           && ` · Avoid ${[...new Set([...snapshot.restrictions.allergens, ...(snapshot.hard.avoid ?? [])])].join(", ")}`}</p>
       {active && <p className="text-sm text-muted-foreground">Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</p>}
-      {review.status === "consumed" && <p role="status">Order placed. Receipt {review.order_id}</p>}
+      {review.status === "consumed" && <p role="status">Order placed. {review.order_id && <Link href={`/orders/${review.order_id}`} className="font-semibold text-primary underline">View receipt</Link>}</p>}
       {review.status === "denied" && <p role="status">Order declined. Your cart is still available.</p>}
       {review.status === "stale" && <p role="status">This review changed. Request a fresh review.</p>}
       {expired && <p role="status">This review expired. Request a fresh review.</p>}

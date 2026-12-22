@@ -2,14 +2,16 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { discoveryTools, type DiscoveryTool } from "../contracts/discovery";
 import { cartTools, type CartTool } from "../contracts/cart";
 import { checkoutTools } from "../contracts/checkout";
+import { orderTools } from "../contracts/orders";
 import { getMenu, searchRestaurants } from "../commerce/discovery";
 import { mutateCart, viewCart } from "../commerce/cart";
 import { CommerceError } from "../commerce/error";
 import { placeOrder, previewOrder } from "../commerce/checkout";
+import { cancelOrder, trackOrder } from "../commerce/orders";
 import type { Database } from "../db/client";
 import type { McpPrincipal } from "../server/credentials";
 
-async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTools, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
+async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTools | keyof typeof orderTools, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
   const started = Date.now();
   let content: Record<string, unknown>;
   let code = "OK";
@@ -82,5 +84,14 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
     inputSchema: checkoutTools.place_order.input, outputSchema: checkoutTools.place_order.output,
     annotations: { ...writes, idempotentHint: true },
   }, (args) => result("place_order", traceId, () => placeOrder(db, principal, args)));
+  server.registerTool("track_order", {
+    description: "Read the current delivery status and receipt for an owned order.",
+    inputSchema: orderTools.track_order.input, outputSchema: orderTools.track_order.output, annotations: readOnly,
+  }, ({ order_id }) => result("track_order", traceId, () => standard(() => trackOrder(db, ownerId, order_id))));
+  server.registerTool("cancel_order", {
+    description: "Cancel an owned order during the cancellation window after asking the user.",
+    inputSchema: orderTools.cancel_order.input, outputSchema: orderTools.cancel_order.output,
+    annotations: { ...writes, idempotentHint: true },
+  }, ({ order_id }) => result("cancel_order", traceId, () => standard(() => cancelOrder(db, principal, order_id))));
   return server;
 }

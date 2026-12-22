@@ -4,8 +4,9 @@ import { z } from "zod";
 import { discoveryTools } from "../contracts/discovery";
 import { cartTools } from "../contracts/cart";
 import { checkoutTools } from "../contracts/checkout";
+import { orderTools } from "../contracts/orders";
 
-const tools = { ...discoveryTools, ...cartTools, ...checkoutTools };
+const tools = { ...discoveryTools, ...cartTools, ...checkoutTools, ...orderTools };
 type ToolName = keyof typeof tools;
 type ToolInput<Name extends ToolName> = z.input<(typeof tools)[Name]["input"]>;
 type ToolOutput<Name extends ToolName> = z.output<(typeof tools)[Name]["output"]>;

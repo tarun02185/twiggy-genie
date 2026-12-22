@@ -8,7 +8,7 @@ export async function readBrowserAccount() {
   try {
     const principal = await readBrowserPrincipal(new Headers(await headers()));
     if (!principal) return null;
-    return { profile: await readProfile(getDatabase(), principal) };
+    return { profile: await readProfile(getDatabase(), principal), principal };
   } catch {
     throw new Error("The account service is temporarily unavailable.");
   }

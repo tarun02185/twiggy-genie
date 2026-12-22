@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { expect as playwrightExpect, test, type Page } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { checkoutTools } from "../../src/contracts/checkout";
+import { orderTools } from "../../src/contracts/orders";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
@@ -90,6 +91,14 @@ test.describe("checkout over Browser and independent MCP", () => {
       await expect(review.getByText("Order placed.", { exact: false })).toBeVisible();
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(1);
       await expect(page.getByText("Your cart is empty.")).toBeVisible();
+      await page.getByRole("link", { name: "Track order", exact: true }).click();
+      await expect(page.getByRole("heading", { name: shop })).toBeVisible();
+      await page.getByRole("button", { name: "Refresh status" }).click();
+      await page.getByRole("button", { name: "Cancel order", exact: true }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Cancel order", exact: true }).click();
+      await expect(page.getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
+      await page.getByRole("link", { name: "Order history" }).click();
+      await expect(page.getByRole("link").filter({ hasText: shop })).toContainText("Cancelled");
     } finally {
       await pool.end();
     }
@@ -135,7 +144,13 @@ test.describe("checkout over Browser and independent MCP", () => {
       await expect(place()).resolves.toMatchObject({ error: { code: "REVIEW_REQUIRED" } });
       await page.getByRole("button", { name: "Approve ₹200", exact: true }).click();
       await expect(page.getByText("Approved. Return to the MCP client", { exact: false })).toBeVisible();
-      await expect(place()).resolves.toMatchObject({ ok: true, data: { order: { total: 200, status: "PLACED" } } });
+      const placed = checkoutTools.place_order.output.parse(await place());
+      const order = placed.data && "order" in placed.data ? placed.data.order : null;
+      expect(order).toMatchObject({ total: 200, status: "PLACED" });
+      if (!order) throw new Error("Expected an order.");
+      const tracked = orderTools.track_order.output.parse(await call("track_order", { order_id: order.order_id }));
+      expect(tracked.data).toMatchObject({ order_id: order.order_id, cancellable: true });
+      expect(await call("cancel_order", { order_id: order.order_id })).toMatchObject({ data: { status: "CANCELLED" } });
       await expect(place()).resolves.toMatchObject({ error: { code: "ALREADY_PLACED" } });
     } finally {
       await client.close();
