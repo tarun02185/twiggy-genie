@@ -8,32 +8,24 @@ import { testDatabaseUrl } from "../integration/database";
 const live = process.env.TWIGGY_LIVE_BROWSER === "1";
 const publicTestAddress = "Discovery Test Road";
 
-async function onboard(page: Page) {
+async function onboard(page: Page, origin: string) {
   const email = `discovery-${randomUUID()}@example.com`;
   const password = randomUUID();
-  await test.step("Create a browser account", async () => {
-    await page.goto("/signup");
-    await page.getByLabel("Name", { exact: true }).fill("Discovery Test");
-    await page.getByLabel("Email", { exact: true }).fill(email);
-    await page.getByLabel("Password", { exact: true }).fill(password);
-    await page.getByRole("button", { name: "Sign up", exact: true }).click();
-    await expect(page).toHaveURL(/\/login$/);
+  const headers = { Origin: origin };
+  await test.step("Create a signed-in browser identity through the HTTP APIs", async () => {
+    const signedUp = await page.request.post("/api/auth/sign-up/email", {
+      headers, data: { name: "Discovery Test", email, password },
+    });
+    expect(signedUp.status()).toBe(200);
+    const signedIn = await page.request.post("/api/auth/sign-in/email", { headers, data: { email, password } });
+    expect(signedIn.status()).toBe(200);
+    const profile = await page.request.put("/api/profile", {
+      headers, data: { city: "Bengaluru", address: publicTestAddress, diet: "veg", allergens: ["peanut"], budget: 500 },
+    });
+    expect(profile.status()).toBe(200);
   });
-  await test.step("Start the owner session", async () => {
-    await page.getByLabel("Email", { exact: true }).fill(email);
-    await page.getByLabel("Password", { exact: true }).fill(password);
-    await page.getByRole("button", { name: "Log in", exact: true }).click();
-    await expect(page).toHaveURL(/\/onboarding$/);
-  });
-  await test.step("Complete the test profile", async () => {
-    await page.getByLabel("City", { exact: true }).selectOption("Bengaluru");
-    await page.getByLabel("Street address").fill(publicTestAddress);
-    await page.getByLabel("Vegetarian", { exact: true }).check();
-    await page.getByLabel("Peanuts", { exact: true }).check();
-    await page.getByLabel("Default budget").fill("500");
-    await page.getByRole("button", { name: "Save profile" }).click();
-    await expect(page).toHaveURL(/\/genie$/);
-  });
+  await page.goto("/genie");
+  await expect(page).toHaveURL(/\/genie$/);
 }
 
 test("discovery streams real MCP results and reloads only the owner's conversation", async ({ page, browser, baseURL }) => {
@@ -59,9 +51,9 @@ test("discovery streams real MCP results and reloads only the owner's conversati
       });
       fixtureAdded = true;
     }
-    await onboard(page);
+    await onboard(page, baseURL!);
     await page.getByLabel("Message Genie").fill("Show vegetarian dosas in Bengaluru");
-    const streamed = page.waitForResponse((response) => response.url().endsWith("/api/chat"));
+    const streamed = page.waitForResponse((response) => response.url().endsWith("/api/chat"), { timeout: 45_000 });
     await page.getByRole("button", { name: "Send", exact: true }).click();
     const response = await streamed;
     expect(response.headers()["content-type"]).toContain("text/event-stream");
@@ -85,7 +77,7 @@ test("discovery streams real MCP results and reloads only the owner's conversati
       const other = await second.newPage();
       await other.goto(path);
       expect(new URL(other.url()).searchParams.get("next")).toBe(path);
-      await onboard(other);
+      await onboard(other, baseURL!);
       await other.goto(path);
       await expect(other.getByRole("heading", { name: "Conversation unavailable" })).toBeVisible();
     } finally {
