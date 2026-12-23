@@ -2,32 +2,57 @@ import { z } from "zod";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { turns } from "../db/schema";
 import { swapLookup } from "../db/repositories/conversations";
-import type { Filters, Offer, menuInput, searchInput } from "../contracts/discovery";
+import type { Dish, Filters, Preferences, Restaurant, UnavailableDish, menuInput, searchInput } from "../contracts/discovery";
 import type { Database } from "../db/client";
 import { assessBasket, getBasket } from "./cart";
-import { cityDishes, menuDish, readOnly, type Transaction } from "./catalogue";
+import { cityDishes, menuDish, readOnly, type Profile, type Transaction } from "./catalogue";
 import { CommerceError } from "./error";
-import { evaluateOffer, mergeRestrictions, normalizedName } from "./policy";
+import { limitInr, mergeRestrictions, normalizedName, offerViolation } from "./policy";
+import { compareRanked, diversify, preferenceGap, queryTier, type RankedOffer } from "./ranking";
 
 function page<T>(items: T[], limit: number, offset: number) {
   const result = items.slice(offset, offset + limit);
   return { items: result, next_offset: offset + result.length < items.length ? offset + result.length : null };
 }
 
-function queryMatch(offer: Offer, query: string, menu: boolean) {
-  const dish = normalizedName(offer.best.name);
-  const restaurant = normalizedName(offer.restaurant.name);
-  const words = new Set((menu ? dish : `${dish} ${restaurant} ${normalizedName(offer.restaurant.cuisine)}`).split(" "));
-  return {
-    exact: menu ? dish === query : restaurant === query || dish === query,
-    matches: !query || query.split(" ").every((word) => words.has(word)),
-  };
+const allergenNames: Record<string, string> = {
+  peanut: "peanuts", tree_nut: "tree nuts", dairy: "dairy", egg: "egg", gluten: "gluten", soy: "soy", shellfish: "shellfish",
+};
+
+/** Plain-language reason an offer cannot be added, for menu browsing. Never used to relax a rule. */
+export function unavailableReason(profile: Profile, filters: Filters, restaurant: Restaurant, dish: Dish): { code: string; reason: string } | null {
+  const code = offerViolation(profile, filters, restaurant, dish);
+  const limit = limitInr(profile, filters);
+  if (!code) {
+    return limit !== null && dish.price > limit ? { code: "BUDGET_EXCEEDED", reason: `₹${dish.price} is above your ₹${limit} budget` } : null;
+  }
+  if (code === "CLOSED") return { code, reason: "This restaurant is closed right now" };
+  if (code === "DIET_CONFLICT") {
+    const reason = dish.veg_type === "nonveg" ? "Non-vegetarian" : dish.veg_type === "egg" ? "Contains egg" : "Not Jain-friendly";
+    return { code, reason };
+  }
+  if (code === "ALLERGEN_CONFLICT") {
+    const avoided = new Set([...profile.allergens, ...(filters.avoid ?? [])]);
+    const found = dish.allergens.filter((allergen) => avoided.has(allergen));
+    if (dish.veg_type === "egg" && avoided.has("egg") && !found.includes("egg")) found.push("egg");
+    return { code, reason: "Contains " + found.map((allergen) => allergenNames[allergen] ?? allergen).join(" and ") };
+  }
+  if (code === "BUDGET_EXCEEDED") return { code, reason: `₹${dish.price} is above your ₹${filters.max_price} per-item limit` };
+  if (code === "ETA_EXCEEDED") return { code, reason: `About ${dish.eta} min, over your ${filters.max_eta}-minute limit` };
+  if (dish.spice_level < (filters.min_spice ?? 0) || dish.spice_level > (filters.max_spice ?? 5)) {
+    return { code, reason: `Spice ${dish.spice_level}/5 is outside your spice range` };
+  }
+  if (filters.cuisine && normalizedName(restaurant.cuisine) !== normalizedName(filters.cuisine)) return { code, reason: "Different cuisine from your filter" };
+  return { code, reason: "Below your rating filter" };
 }
 
-async function findOffers(tx: Transaction, ownerId: string, filters: Filters, restaurantId?: string, turnId?: string) {
+async function findOffers(tx: Transaction, ownerId: string, filters: Filters, options: {
+  restaurantId?: string; turnId?: string; prefer?: Preferences; explain?: boolean;
+} = {}) {
+  const { restaurantId, turnId, prefer, explain } = options;
   mergeRestrictions({}, filters);
   const { profile, basket } = await getBasket(tx, ownerId);
-  const catalogue = await cityDishes(tx, profile, restaurantId);
+  const catalogue = await cityDishes(tx, profile, restaurantId, Boolean(explain));
   const [turn] = turnId ? await tx.select({ plan: turns.plan }).from(turns).where(and(eq(turns.ownerId, ownerId),
     eq(turns.id, turnId), eq(turns.status, "running"), gt(turns.leaseUntil, sql`clock_timestamp()`))) : [];
   const lookup = swapLookup.safeParse(turn?.plan).data;
@@ -36,10 +61,12 @@ async function findOffers(tx: Transaction, ownerId: string, filters: Filters, re
     throw new CommerceError("STALE_CART", "Your cart changed. Choose the item to swap again.");
   }
   const sourceDish = source && catalogue.rows.find((row) => row.id === source.dishId);
+  // Replacement candidates are checked against the projected cart without the original line.
   const remaining = source ? { ...basket, lines: basket.lines.filter((line) => line !== source) } : basket;
   const menuRestaurant = restaurantId ? catalogue.restaurants.get(restaurantId)?.restaurant : undefined;
   const query = normalizedName(filters.query ?? "");
-  if (filters.query && !query) return { offers: [], restaurant: menuRestaurant };
+  const empty = { offers: [] as RankedOffer[], restaurant: menuRestaurant, total: 0, unavailable: [] as UnavailableDish[] };
+  if (filters.query && !query) return empty;
   const named = !restaurantId && query
     ? [...catalogue.restaurants.values()].find(({ restaurant }) => normalizedName(restaurant.name) === query)?.restaurant.restaurant_id
     : undefined;
@@ -51,48 +78,64 @@ async function findOffers(tx: Transaction, ownerId: string, filters: Filters, re
   }
   const current = sameRestaurantFilters && basket.restaurantId && catalogue.restaurants.has(basket.restaurantId)
     ? assessBasket(profile, { ...remaining, hard: sameRestaurantFilters }, catalogue) : null;
-  const ranked: { offer: Offer; exact: boolean }[] = [];
+  const ranked: RankedOffer[] = [];
+  const unavailable: UnavailableDish[] = [];
+  let total = 0;
   for (const row of catalogue.rows) {
     const match = catalogue.restaurants.get(row.restaurantId);
     if (!match || (named && named !== row.restaurantId)) continue;
     const dish = menuDish(row, match.travel);
     if (!dish) continue;
-    if (source && (row.id === source.dishId || (lookup?.lessSpicy && (!sourceDish || dish.spice_level >= sourceDish.spiceLevel)))) continue;
+    total++;
+    if (source && row.id === source.dishId) continue;
     const same = row.restaurantId === basket.restaurantId;
     const active = same ? sameRestaurantFilters : filters;
-    if (!active || !evaluateOffer(profile, active, match.restaurant, dish)) continue;
+    const explainSkip = (code: string, reason: string) => { if (explain) unavailable.push({ dish, code, reason }); };
+    if (source && lookup?.lessSpicy && (!sourceDish || dish.spice_level >= sourceDish.spiceLevel)) {
+      explainSkip("FILTER_CONFLICT", "Not milder than the dish you are replacing");
+      continue;
+    }
+    const why = active ? unavailableReason(profile, active, match.restaurant, dish) : { code: "FILTER_CONFLICT", reason: "Conflicts with your cart's restrictions" };
+    if (why) { explainSkip(why.code, why.reason); continue; }
     if (same && (!current || current.issues.length
       || current.cart.total + dish.price * (source?.quantity ?? 1) > (current.cart.limit_inr ?? Infinity)
-      || basket.lines.some((line) => line.dishId === row.id && line.quantity === 50))) continue;
+      || basket.lines.some((line) => line.dishId === row.id && line.quantity === 50))) {
+      explainSkip("BUDGET_EXCEEDED", current?.cart.limit_inr != null && !current.issues.length
+        ? `Would take your cart over its ₹${current.cart.limit_inr} budget` : "Your current cart needs attention first");
+      continue;
+    }
     const offer = { restaurant: match.restaurant, best: dish };
-    const found = queryMatch(offer, query, Boolean(restaurantId));
-    if (found.matches) ranked.push({ offer, exact: found.exact });
+    const tier = queryTier(offer, query, Boolean(restaurantId));
+    if (tier === null) continue;
+    ranked.push({ offer, exact: tier === 0, tier, gap: preferenceGap(offer, prefer) });
   }
-  ranked.sort((left, right) => Number(right.exact) - Number(left.exact)
-    || right.offer.best.rating - left.offer.best.rating
-    || left.offer.best.eta - right.offer.best.eta
-    || left.offer.best.price - right.offer.best.price
-    || left.offer.best.dish_id.localeCompare(right.offer.best.dish_id));
-  return { offers: ranked.map(({ offer }) => offer), restaurant: menuRestaurant };
+  ranked.sort(compareRanked);
+  return { offers: ranked, restaurant: menuRestaurant, total, unavailable };
 }
 
 export function searchRestaurants(db: Database, ownerId: string, input: z.output<typeof searchInput>) {
   return db.transaction(async (tx) => {
-    const { offers } = await findOffers(tx, ownerId, input.filters);
-    const unique = new Map<string, Offer>();
+    const { offers } = await findOffers(tx, ownerId, input.filters, { prefer: input.prefer });
+    const unique = new Map<string, RankedOffer>();
     for (const offer of offers) {
-      if (!unique.has(offer.restaurant.restaurant_id)) unique.set(offer.restaurant.restaurant_id, offer);
+      if (!unique.has(offer.offer.restaurant.restaurant_id)) unique.set(offer.offer.restaurant.restaurant_id, offer);
     }
-    const result = page([...unique.values()], input.limit, input.offset);
-    return { matches: result.items, next_offset: result.next_offset };
+    const ordered = diversify([...unique.values()]).map(({ offer }) => offer);
+    const result = page(ordered, input.limit, input.offset);
+    return { matches: result.items, next_offset: result.next_offset, matching: ordered.length };
   }, readOnly);
 }
 
 export function getMenu(db: Database, ownerId: string, input: z.output<typeof menuInput>, turnId?: string) {
   return db.transaction(async (tx) => {
-    const { offers, restaurant } = await findOffers(tx, ownerId, input.filters, input.restaurant_id, turnId);
+    const { offers, restaurant, total, unavailable } = await findOffers(tx, ownerId, input.filters, {
+      restaurantId: input.restaurant_id, turnId, prefer: input.prefer, explain: input.include_unavailable,
+    });
     if (!restaurant) throw new CommerceError("NOT_FOUND", "Restaurant is unavailable.");
-    const result = page(offers.map((offer) => offer.best), input.limit, input.offset);
-    return { restaurant, dishes: result.items, next_offset: result.next_offset };
+    const result = page(offers.map(({ offer }) => offer.best), input.limit, input.offset);
+    return {
+      restaurant, dishes: result.items, next_offset: result.next_offset, total, matching: offers.length,
+      ...(input.include_unavailable && { unavailable }),
+    };
   }, readOnly);
 }

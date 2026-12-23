@@ -22,14 +22,22 @@ export const filtersSchema = z.strictObject({
   max_spice: spice.optional(),
 });
 
+// Soft preferences rank eligible offers. They never filter or relax a hard rule.
+export const preferencesSchema = z.strictObject({
+  min_spice: spice.optional(),
+  max_spice: spice.optional(),
+  cuisine: z.string().trim().min(1).max(40).optional(),
+});
+
 const page = {
   filters: filtersSchema.default({}),
+  prefer: preferencesSchema.optional(),
   limit: z.number().int().min(1).max(25).default(10),
   offset: count.default(0),
 };
 
 export const searchInput = z.strictObject(page);
-export const menuInput = z.strictObject({ restaurant_id: restaurantIdSchema, ...page });
+export const menuInput = z.strictObject({ restaurant_id: restaurantIdSchema, ...page, include_unavailable: z.boolean().optional() });
 export const viewInput = z.strictObject({});
 
 export const restaurantSchema = z.strictObject({
@@ -56,8 +64,12 @@ export const dishSchema = z.strictObject({
 });
 
 export const offerSchema = z.strictObject({ restaurant: restaurantSchema, best: dishSchema });
-const searchData = z.strictObject({ matches: z.array(offerSchema), next_offset: count.nullable() });
-const menuData = z.strictObject({ restaurant: restaurantSchema, dishes: z.array(dishSchema), next_offset: count.nullable() });
+const searchData = z.strictObject({ matches: z.array(offerSchema), next_offset: count.nullable(), matching: count.optional() });
+export const unavailableDishSchema = z.strictObject({ dish: dishSchema, code: z.string(), reason: z.string() });
+const menuData = z.strictObject({
+  restaurant: restaurantSchema, dishes: z.array(dishSchema), next_offset: count.nullable(),
+  total: count.optional(), matching: count.optional(), unavailable: z.array(unavailableDishSchema).optional(),
+});
 export const cartSchema = z.strictObject({
   version: count,
   restaurant_id: restaurantIdSchema.nullable(),
@@ -97,3 +109,5 @@ export type Offer = z.output<typeof offerSchema>;
 export type Restaurant = z.output<typeof restaurantSchema>;
 export type Dish = z.output<typeof dishSchema>;
 export type Cart = z.output<typeof cartSchema>;
+export type Preferences = z.output<typeof preferencesSchema>;
+export type UnavailableDish = z.output<typeof unavailableDishSchema>;

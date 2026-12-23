@@ -1,0 +1,102 @@
+import type { Offer, Preferences } from "../contracts/discovery";
+import { normalizedName } from "./policy";
+
+// Deterministic, explainable ranking for offers that have already passed every
+// hard rule in policy.ts. Nothing here can make an ineligible dish eligible.
+//
+// Order of keys (lexicographic, each one only breaks ties of the previous):
+//   1. exact name match for the query
+//   2. where the query matched: dish name before restaurant or cuisine name
+//   3. distance from the soft preferences (spice band, preferred cuisine)
+//   4. dish rating, restaurant rating, ETA, price, dish ID
+//
+// A high rating therefore never outranks a dish that is closer to what the
+// customer asked for. Future signals (past favourites, time of day) can be
+// added as extra preference terms without changing callers.
+
+export type RankedOffer = { offer: Offer; exact: boolean; tier: number; gap: number };
+
+const cuisineWeight = 2;
+
+export function spiceGap(level: number, prefer: Preferences | undefined) {
+  if (!prefer) return 0;
+  return Math.max(0, (prefer.min_spice ?? 0) - level) + Math.max(0, level - (prefer.max_spice ?? 5));
+}
+
+export function preferenceGap(offer: Offer, prefer: Preferences | undefined) {
+  if (!prefer) return 0;
+  const cuisine = prefer.cuisine && normalizedName(offer.restaurant.cuisine) !== normalizedName(prefer.cuisine) ? cuisineWeight : 0;
+  return spiceGap(offer.best.spice_level, prefer) + cuisine;
+}
+
+/** Which soft preferences an offer does not meet, in plain words for explanations. */
+export function unmetPreferences(offer: Offer, prefer: Preferences | undefined): string[] {
+  if (!prefer) return [];
+  const unmet: string[] = [];
+  const level = offer.best.spice_level;
+  if (prefer.min_spice !== undefined && level < prefer.min_spice) unmet.push("spice");
+  if (prefer.max_spice !== undefined && level > prefer.max_spice) unmet.push("spice");
+  if (prefer.cuisine && normalizedName(offer.restaurant.cuisine) !== normalizedName(prefer.cuisine)) unmet.push("cuisine");
+  return unmet;
+}
+
+/**
+ * Match tier for a query. 0 = exact dish or restaurant name, 1 = every token in
+ * the dish name, 2 = tokens found only across restaurant or cuisine names.
+ * Returns null when a significant token is missing everywhere.
+ */
+export function queryTier(offer: Offer, query: string, menu: boolean): number | null {
+  if (!query) return 1;
+  const dish = normalizedName(offer.best.name);
+  const restaurant = normalizedName(offer.restaurant.name);
+  const terms = query.split(" ");
+  const dishWords = new Set(dish.split(" "));
+  const has = (words: Set<string>, term: string) => words.has(term) || (term.endsWith("s") && words.has(term.slice(0, -1)));
+  if (dish === query || (!menu && restaurant === query)) return 0;
+  if (terms.every((term) => has(dishWords, term))) return 1;
+  if (menu) return null;
+  const all = new Set(`${dish} ${restaurant} ${normalizedName(offer.restaurant.cuisine)}`.split(" "));
+  return terms.every((term) => has(all, term)) ? 2 : null;
+}
+
+export function compareRanked(left: RankedOffer, right: RankedOffer) {
+  return Number(right.exact) - Number(left.exact)
+    || left.tier - right.tier
+    || left.gap - right.gap
+    || right.offer.best.rating - left.offer.best.rating
+    || right.offer.restaurant.rating - left.offer.restaurant.rating
+    || left.offer.best.eta - right.offer.best.eta
+    || left.offer.best.price - right.offer.best.price
+    || left.offer.best.dish_id.localeCompare(right.offer.best.dish_id);
+}
+
+/** Base dish name without the size or variant suffix, e.g. "Millet Khichdi (Combo)" → "millet khichdi". */
+export function baseDishName(name: string) {
+  return normalizedName(name.replace(/\([^)]*\)/g, " "));
+}
+
+/**
+ * Within each group of equally good matches, defer repeats of a dish already
+ * shown so meaningfully different options surface first. A repeat is never
+ * moved above a closer match and is never dropped.
+ */
+export function diversify(ranked: RankedOffer[]): RankedOffer[] {
+  const output: RankedOffer[] = [];
+  const seen = new Set<string>();
+  let index = 0;
+  while (index < ranked.length) {
+    const head = ranked[index];
+    let end = index;
+    while (end < ranked.length && ranked[end].exact === head.exact && ranked[end].tier === head.tier && ranked[end].gap === head.gap) end++;
+    const fresh: RankedOffer[] = [];
+    const repeats: RankedOffer[] = [];
+    for (const entry of ranked.slice(index, end)) {
+      const key = baseDishName(entry.offer.best.name);
+      if (seen.has(key)) repeats.push(entry);
+      else { seen.add(key); fresh.push(entry); }
+    }
+    output.push(...fresh, ...repeats);
+    index = end;
+  }
+  return output;
+}
