@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { applyHardFilters, discoveryConstraints, safeUserText } from "../../src/ai/discovery-input";
 
+it("collects every listed exclusion before the next clause and retains a separate deadline", () => {
+  expect(discoveryConstraints("Dairy-free dosa, no eggs, soy, or peanuts, within 25 minutes").hard)
+    .toMatchObject({ max_eta: 25, avoid: ["egg", "soy", "peanut", "dairy"] });
+});
+
 it("preserves strict budget, inclusive delivery time and allergens with punctuation", () => {
   const result = discoveryConstraints("Spicy vegetarian dosas under ₹300, arrives in 30 minutes, no peanuts.");
   expect(result).toEqual({ hard: { max_total: 299, max_eta: 30, min_spice: 4, diet: "veg", avoid: ["peanut"] } });

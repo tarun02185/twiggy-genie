@@ -11,7 +11,7 @@ import { openDiscoveryClient } from "../../../src/mcp/client";
 import { startContractServer } from "../../contract/http";
 import { testDatabaseUrl } from "../database";
 
-export async function scenarioServer(beforeTool?: (name: string) => Promise<void>) {
+export async function scenarioServer(beforeTool?: (name: string) => Promise<void>, loseReply?: (name: string) => boolean) {
   vi.stubEnv("DATABASE_URL", testDatabaseUrl!);
   vi.stubEnv("VERCEL", "");
   vi.stubEnv("LLM_PROVIDER", "fixture");
@@ -23,9 +23,17 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
     if (path === "/api/conversations") return create(req);
     if (path === "/api/chat") return chat(req);
     if (path.startsWith("/api/conversations/")) return detail(req, { params: Promise.resolve({ id: path.split("/").at(-1)! }) });
-    if (beforeTool && req.method === "POST") {
+    if ((beforeTool || loseReply) && req.method === "POST") {
       const packet = await req.clone().json();
-      if (packet.method === "tools/call") await beforeTool(packet.params.name);
+      if (packet.method === "tools/call") {
+        await beforeTool?.(packet.params.name);
+        const response = await mcp(req);
+        if (loseReply?.(packet.params.name)) {
+          await response.arrayBuffer();
+          return new Response(null, { status: 503 });
+        }
+        return response;
+      }
     }
     return req.method === "POST" ? mcp(req) : mcpGet(req);
   });

@@ -65,6 +65,8 @@ export const toolUsage = z.strictObject({
     input_tokens: z.number().int().nonnegative().optional(),
     output_tokens: z.number().int().nonnegative().optional(),
     latency_ms: z.number().int().nonnegative(),
+    outcome: z.enum(["ok", "invalid_proposal", "http_error", "timeout", "unavailable"]).optional(),
+    http_status: z.number().int().min(100).max(599).optional(),
   })),
 });
 

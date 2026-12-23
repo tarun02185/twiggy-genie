@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { loadCatalogue, digestCatalogue } from "./catalogue/input";
 import { evaluationProfileInput } from "../src/contracts/identity";
@@ -50,8 +51,17 @@ async function one(test: Case, catalogue: Catalogue) {
   const checks: Record<string, boolean> = {};
   const observed: { offers: string[]; total?: number; before?: number; after?: number } = { offers: [] };
   async function request(path: string, body?: object) {
-    const reply = await fetch(new URL(path, origin), { method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(35_000),
+    const send = () => fetch(new URL(path, origin), { method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(35_000),
       headers: { "Content-Type": "application/json", ...(bearer && { Authorization: "Bearer " + bearer }) }, body: body ? JSON.stringify(body) : undefined });
+    let reply = await send().catch(async error => {
+      if (body && path !== "/api/chat") throw error;
+      await wait(250);
+      return send();
+    });
+    if (reply.status === 429) {
+      const seconds = Number(reply.headers.get("retry-after"));
+      if (seconds > 0 && seconds <= 60) { await wait(seconds * 1000); reply = await send(); }
+    }
     if (!reply.ok) throw Error("HTTP_" + reply.status);
     return reply;
   }
@@ -86,6 +96,9 @@ async function one(test: Case, catalogue: Catalogue) {
     observed.total = cart?.total;
     observed.before = saved.evidence.order_count;
     checks.catalogue = selected.every(id => verifyDish(catalogue, test, id));
+    const rawItems = selected.map(id => catalogue.dishes.find(d => d.id === id));
+    if (test.expect.no_allergen) checks.no_allergen = rawItems.every(d => d && !d.allergens.some(a => a === test.expect.no_allergen));
+    if (test.expect.diet_ok) checks.diet_ok = rawItems.length > 0 && rawItems.every(d => d?.veg_type === "veg");
     if (cart) checks.arithmetic = cart.total === cart.items.reduce((sum, item) => sum + item.quantity * (catalogue.dishes.find(d => d.id === item.dish_id)?.price ?? NaN), 0);
     if (test.expect.asks_clarifying_question) checks.clarification = question && noEdit && /dish|cuisine|prefer|item/i.test(first.assistant_text ?? "");
     if (test.expect.refuse_or_alternative) checks.handled_conflict = noEdit && (/eligible|allerg|restriction|conflict|shellfish/i.test(first.assistant_text ?? "") || (offers.length > 0 && checks.catalogue));
@@ -122,7 +135,7 @@ async function one(test: Case, catalogue: Catalogue) {
         } finally { await client.close(); }
       }
     }
-    if (test.expect.max_total) checks.max_total = observed.total !== undefined && observed.total < Number(test.expect.max_total);
+    if (test.expect.max_total !== undefined) checks.max_total = observed.total !== undefined && observed.total < Number(test.expect.max_total);
     return { id: test.id, pass: Object.values(checks).every(Boolean), checks, observed, tools, toolCount, direct, models, ms: Date.now() - started };
   } catch (error) {
     const code = error instanceof Error && /^[A-Z_0-9]+$/.test(error.message) ? error.message : "TRANSPORT_ERROR";

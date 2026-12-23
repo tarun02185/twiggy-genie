@@ -23,16 +23,25 @@ const restrictions: [RegExp, Allergen][] = [
 
 export function discoveryConstraints(text: string): { hard: Filters; clarify?: string } {
   const hard: Filters = {};
+  let clarify: string | undefined;
   const avoid = new Set<Allergen>();
-  const exclusions = /\b(?:no|without|avoid(?:ing)?|allergic to)\s+([^,.!?;]+)/gi;
-  for (const constraint of text.matchAll(exclusions)) {
-    const terms = constraint[1].split(/\s+(?:and|or)\s+/i);
+  // Keep comma-separated allergens in the same exclusion list. A subsequent
+  // independent clause ("I am vegetarian", "under 300") ends that list.
+  const clauses = text.replace(/,\s*(?=(?:and\s+)?(?:i\b|we\b|under\b|within\b|up to\b|arriv|deliver|with\b|no\b|avoid\b))/gi, "; ");
+  const exclusions = /\b(?:no|without|avoid(?:ing)?|allergic to)\s+([^.!?;]+)/gi;
+  for (const constraint of clauses.matchAll(exclusions)) {
+    const terms = constraint[1].split(/\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+/i).filter(Boolean);
     for (const term of terms) {
       const match = restrictions.find(([pattern]) => pattern.test(term));
       if (match) avoid.add(match[1]);
-      else if (/^nuts?\b/i.test(term)) return { hard, clarify: "Do you avoid peanuts, tree nuts, or both?" };
-      else return { hard, clarify: "Which ingredient should I avoid?" };
+      else if (/^nuts?\b/i.test(term)) clarify = "Do you avoid peanuts, tree nuts, or both?";
+      else clarify ??= "Which ingredient should I avoid?";
     }
+  }
+  for (const match of text.matchAll(/\b(tree[ -]nuts?|[a-z]+)[- ]free\b/gi)) {
+    const allergen = restrictions.find(([pattern]) => pattern.test(match[1]))?.[1];
+    if (allergen) avoid.add(allergen);
+    else clarify ??= "Which ingredient should I avoid?";
   }
   if (avoid.size) hard.avoid = [...avoid];
 
@@ -42,7 +51,7 @@ export function discoveryConstraints(text: string): { hard: Filters; clarify?: s
   else if (/\beggetarian\b/i.test(text)) hard.diet = "eggetarian";
   else if (hasNonveg) hard.diet = "nonveg";
 
-  const budgetPattern = /\b(under|below|less than|up to|within|at most|budget(?: of)?)[\s:]+(₹\s*|INR\s*|Rs\.?\s*)?(\d+(?:,\d{3})*)(?!\d|[.,]\d)(?=\s|[.!?,]|$)/gi;
+  const budgetPattern = /\b(under|below|less than|up to|within|at most|budget(?: of| to)?)[\s:]+(₹\s*|INR\s*|Rs\.?\s*)?(\d+(?:,\d{3})*)(?!\d|[.,]\d)(?=\s|[.!?,]|$)/gi;
   for (const match of text.matchAll(budgetPattern)) {
     const after = text.slice((match.index ?? 0) + match[0].length);
     const time = /^\s*(?:min(?:ute)?s?\b)/i.test(after);
@@ -66,7 +75,7 @@ export function discoveryConstraints(text: string): { hard: Filters; clarify?: s
   if (/(?:₹\s*|\bINR\s*|\bRs\.?\s*)\d+\.\d/i.test(text)) return { hard, clarify: "What is your budget in whole rupees?" };
   if (/\bspicy\b/i.test(text) && !/\b(?:less|not|non)[ -]spicy\b/i.test(text)) hard.min_spice = 4;
   if (/\b(?:not|non)[ -]spicy\b/i.test(text)) hard.max_spice = 1;
-  return { hard };
+  return clarify ? { hard, clarify } : { hard };
 }
 
 export function applyHardFilters(proposed: Filters, hard: Filters): Filters {

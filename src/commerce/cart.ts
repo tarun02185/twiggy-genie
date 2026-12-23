@@ -154,7 +154,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       eq(turns.id, args.request_id))).for("share") : [];
     const plan = editPlan.safeParse(worker?.plan).data;
     if (worker && (worker.status !== "running" || !worker.leaseUntil || worker.leaseUntil.getTime() <= Date.now()
-      || plan?.operation !== name || plan.expectedVersion !== args.expected_version
+      || plan?.operation !== name || plan.expectedVersion !== args.expected_version || plan.profileRevision !== profile.revision
       || (conversationId && conversationId !== worker.conversationId))) {
       throw new CommerceError("STALE_CART", "This conversation edit has expired.");
     }

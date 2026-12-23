@@ -12,7 +12,7 @@ import { completeApprovedGenieReview } from "../server/reviews";
 import { issueDiscoveryCredential } from "../server/credentials";
 import { discoveryConstraints } from "./discovery-input";
 import { proposeIntent } from "./discovery-workflow";
-import { affirmative, editIntent, namedMatch, negative, requestedFood, resolveReference } from "./turn-intent";
+import { affirmative, editIntent, namedMatch, negative, requestedFood, requestedQuantity, resolveReference } from "./turn-intent";
 
 type Claim = Extract<Awaited<ReturnType<typeof claimTurn>>, { kind: "new" }>;
 const shoppingReads = new Set<ToolName>(["search_restaurants", "get_menu", "view_cart", "track_order"]);
@@ -127,15 +127,19 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end("Your order was placed.");
     }
     if (pending?.kind === "restriction") {
-      if (/^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text)) {
+      const allergyQuestion = /avoid/i.test(pending.question);
+      if (allergyQuestion && /^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text)) {
         text = "avoid " + (/^both/i.test(text) ? "peanuts and tree nuts" : text);
-      } else if (!/^(?:avoid|without|allergic to|no) /i.test(text)) return end(pending.question);
+      } else if (allergyQuestion && !/^(?:avoid|without|allergic to|no) /i.test(text)) return end(pending.question);
     }
     const parsed = discoveryConstraints(text);
     if (parsed.clarify) {
+      state.hard = mergeRestrictions(state.hard, parsed.hard);
       state.pending = { kind: "restriction", question: parsed.clarify, ...expiry() };
       return end(parsed.clarify);
     }
+    if (pending?.kind === "restriction" && (/peanuts, tree nuts/i.test(pending.question)
+      ? !parsed.hard.avoid?.some(a => a === "peanut" || a === "tree_nut") : !Object.keys(parsed.hard).length)) return end(pending.question);
     const hot = parsed.hard.min_spice === 4 && /\bspicy\b/i.test(text);
     if (hot) { state.soft.spice = "hot"; delete parsed.hard.min_spice; }
     if (/\blight\b/i.test(text)) state.soft.light = true;
@@ -201,6 +205,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     if (input.selection?.kind === "choice" && !command) return end("Which current option do you want to add?");
     if (command) {
+      if (command.quantity < 1 || command.quantity > 50) return end("How many servings would you like, between 1 and 50?");
       const adding = command.action === "add";
       const lines = adding ? visible : (output.cart ?? await liveCart()).items;
       // A pronoun in a new or invalidated thread cannot acquire another thread's cart focus.
@@ -239,10 +244,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
     const food = requestedFood(text);
     if (/^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) return end("What dish or cuisine would you like?");
-    if (/\b(?:make|change|set|swap|remove|increase|decrease|reduce|double|replace)\b/i.test(text)) return end("Which dish and change did you have in mind?");
     const plan = await proposeIntent(text, signal, usage);
     if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "Genie could not interpret that request. Try again.");
-    if (plan.unresolved.length || plan.action === "clarify") return end("Which dish or preference would you like me to use?");
+    const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
+    if (needsClarification && !food?.query) return end("Which dish or preference would you like me to use?");
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
       if (parsed.hard[key] !== undefined && plan.hard[key] !== undefined && parsed.hard[key] !== plan.hard[key]) return end("Which " + (key === "max_eta" ? "delivery deadline in minutes" : "limit") + " should I use?");
     }
@@ -252,16 +257,37 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (hot && plan.hard.min_spice === 4) delete plan.hard.min_spice;
     state.hard = mergeRestrictions(state.hard, plan.hard);
     state.soft = { ...state.soft, ...plan.soft };
+    if (plan.action === "set" && /\b(?:bump|bring|adjust|raise|lower|cut|set|change|make)\b.*\b(?:to|at)\b/i.test(text)) {
+      const wanted = requestedQuantity(text);
+      if (!wanted || wanted !== plan.quantity) return end("How many servings should the selected dish have?");
+      const cart = await liveCart();
+      const target = cart.items.filter(line => text.toLowerCase().includes(line.name.toLowerCase()) || text.toUpperCase().includes(line.dish_id));
+      const id = target.length === 1 ? target[0].dish_id
+        : !target.length && /\b(?:it|that|those|this)\b/i.test(text) ? state.focus : null;
+      if (!id || !cart.items.some(line => line.dish_id === id) || (plan.target_id && plan.target_id !== id)) return end("Which cart item should I change?");
+      return await edit("set", id, wanted);
+    }
     if (plan.action === "view") { await liveCart(); return end("Your cart totals ₹" + output.cart!.total + "."); }
-    if (!["search", "add"].includes(plan.action)) return end("Which dish or cart change do you want?");
-    const query = food?.query ?? plan.query;
+    if (!["search", "add", "clarify"].includes(plan.action)) return end("Which dish or cart change do you want?");
+    const query = food ? food.query : plan.query;
     const filters: Filters = { ...state.hard, query };
     if (state.soft.spice === "hot" && filters.max_spice === undefined) filters.min_spice = Math.max(4, filters.min_spice ?? 0);
-    const result = await call("search_restaurants", { filters, limit: 3 });
+    let result = await call("search_restaurants", { filters, limit: 3 });
+    if (!result.matches.length && filters.min_spice !== state.hard.min_spice && calls + 1 < limit) {
+      result = await call("search_restaurants", { filters: { ...state.hard, query }, limit: 3 });
+      if (result.matches.length) {
+        choices(result.matches);
+        return end("I found milder options within your restrictions. Would you like one of these?");
+      }
+    }
     const eligible = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
       && (!food?.dish || namedMatch(o.best.name, food.dish)));
     choices(eligible);
-    if (!eligible.length) return end(query ? "I couldn't find an eligible match for " + query + ". Which dish or restaurant should I look for instead?" : "No dishes fit the current restrictions. Which preference would you like to adjust?");
+    if (!eligible.length) {
+      if (calls < limit) await liveCart();
+      return end(query ? "I couldn't find an eligible match for " + query + ". Which dish or restaurant should I look for instead?" : "No dishes fit the current restrictions. Which preference would you like to adjust?");
+    }
+    if (needsClarification) return end("Which of these matching dishes would you like?");
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end("Which dish or cuisine would you like?");
       await edit("add", eligible[0].best.dish_id, food.quantity);

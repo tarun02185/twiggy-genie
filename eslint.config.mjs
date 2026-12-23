@@ -10,6 +10,7 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "coverage/**",
+    "reports/**",
     "data/**",
     "playwright-report/**",
     "test-results/**",

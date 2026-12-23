@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { cartSchema, dishIdSchema, filtersSchema } from "../../contracts/discovery";
+import { mergeRestrictions } from "../../commerce/policy";
 import { and, desc, eq, gt, lt, lte, or, sql } from "drizzle-orm";
 import {
   chatResult, conversationState, toolTrace, toolUsage,
@@ -30,10 +31,12 @@ export const editPlan = z.strictObject({
   operation: z.enum(["add_to_cart", "update_cart_item", "remove_from_cart", "swap_cart_item"]),
   focus: dishIdSchema.nullable(), hard: filtersSchema.omit({ query: true }),
   expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(), lessSpicy: z.boolean().optional(),
+  profileRevision: z.number().int().nonnegative().optional(),
 });
 
 export async function recordEdit(context: ChatContext, turn: TurnRow, input: z.input<typeof editPlan> | z.input<typeof swapLookup>) {
-  const plan = z.union([editPlan, swapLookup]).parse(input);
+  const plan = input.operation === "find_replacement" ? swapLookup.parse(input)
+    : editPlan.parse({ ...input, profileRevision: context.profileRevision });
   const [saved] = await context.db.update(turns).set({ plan }).where(and(
     turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
     or(sql`${turns.plan} IS NULL`, sql`${turns.plan}->>'operation' = 'find_replacement'`), gt(turns.leaseUntil, sql`clock_timestamp()`),
@@ -87,7 +90,8 @@ async function ownedRoom(tx: Transaction, ownerId: string, id: string): Promise<
   }).where(eq(turns.id, expired.id));
   const [updated] = await tx.update(conversations).set({
     revision: room.revision + 1,
-    state: { ...state, pending: null, ...(plan.success && { hard: plan.data.hard }),
+    state: { ...state, pending: state.pending?.kind === "restriction" ? state.pending : null,
+      ...(plan.success && { hard: cart ? plan.data.hard : mergeRestrictions(state.hard, plan.data.hard) }),
       ...(cart && plan.success && { cartVersion: cart.version, focus: plan.data.focus, choices: [] }) },
     updatedAt: sql`clock_timestamp()`,
   }).where(roomScope(ownerId, id)).returning();

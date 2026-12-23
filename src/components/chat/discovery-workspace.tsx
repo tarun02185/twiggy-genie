@@ -141,11 +141,11 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
     setLiveCart((previous) => !previous || cart.version >= previous.version ? cart : previous);
     setStaleCart(false);
   }, []);
-  const refreshCart = useCallback(async () => {
+  const refreshCart = useCallback(async (conversationId: string | null = roomId) => {
     try {
       const response = await fetch("/api/cart/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation_id: roomId ?? undefined, client_id: crypto.randomUUID(), action: "view", args: {} }),
+        body: JSON.stringify({ conversation_id: conversationId ?? undefined, client_id: crypto.randomUUID(), action: "view", args: {} }),
       });
       if (!response.ok) throw new Error();
       const result = await response.json() as { data: Cart };
@@ -168,10 +168,18 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   useEffect(() => {
     if (!running || !roomId || busy) return;
     const timer = window.setTimeout(() => {
-      void readDetail(roomId).then((loaded) => { if (loaded) setDetail(loaded); }).catch(() => {});
+      void readDetail(roomId).then((loaded) => {
+        if (!loaded) return;
+        setDetail(loaded);
+        if (loaded.turns.every(turn => turn.status !== "running")) {
+          setReviewId(loaded.state.reviewId);
+          setLastOrderId(loaded.state.lastOrderId);
+          void refreshCart(roomId);
+        }
+      }).catch(() => {});
     }, 1_500);
     return () => window.clearTimeout(timer);
-  }, [busy, detail, roomId, running]);
+  }, [busy, detail, refreshCart, roomId, running]);
 
   async function newChat() {
     try {
@@ -278,6 +286,9 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
             setLastOrderId(loaded.state.lastOrderId);
             const cart = loaded.turns.findLast((turn) => turn.result?.cart)?.result?.cart;
             if (cart) setLiveCart((previous) => !previous || previous.version <= cart.version ? cart : previous);
+            if (!done || loaded.turns.at(-1)?.result?.error || !cart || cart.version !== loaded.state.cartVersion) {
+              await refreshCart(id);
+            }
             setPending(null);
           }
         }
@@ -432,7 +443,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           onClick={() => { if (liveCart) void changeCart({ action: "preview", args: { expected_version: liveCart.version } }); }}>
           Review order
         </Button>
-        {staleCart && <Button variant="outline" onClick={refreshCart}>Refresh cart</Button>}
+        {staleCart && <Button variant="outline" onClick={() => void refreshCart()}>Refresh cart</Button>}
         {swap && <Button variant="outline" onClick={() => { setSwap(null); setCartNotice(""); }}>Keep current dish</Button>}
       </div>
       <AlertDialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { turns } from "../../../src/db/schema";
 import { getDatabase } from "../../../src/db/client";
 import { testDatabaseUrl } from "../database";
 import { scenarioServer } from "./http";
@@ -6,12 +8,42 @@ import { scenarioServer } from "./http";
 describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
   let http: Awaited<ReturnType<typeof scenarioServer>>;
   let delay: (() => Promise<void>) | undefined;
+  let dropAdd = false;
   let seeded = false;
   beforeAll(async () => {
-    http = await scenarioServer(async name => { if (name === "update_cart_item") await delay?.(); });
+    http = await scenarioServer(async name => { if (name === "update_cart_item") await delay?.(); },
+      name => dropAdd && name === "add_to_cart");
     seeded = Boolean(await getDatabase().query.dishes.findFirst({ where: (d, { eq }) => eq(d.id, "D2114") }));
   });
   afterAll(async () => { await http?.close(); });
+
+  it("still returns the authoritative cart when a named search has no matches", async () => {
+    const owner = await http.owner();
+    const reply = await owner.send("Find me an imaginary noodle casserole");
+    expect(reply.last.result).toMatchObject({ offers: [], cart: { items: [], total: 0 }, error: null });
+    expect(reply.last.tool_summary.filter(event => event.phase === "start").map(event => event.name))
+      .toEqual(["search_restaurants", "view_cart"]);
+  });
+
+  it("reconciles a lost HTTP write response on reload and never resubmits the add", async ({ skip }) => {
+    if (!seeded) skip();
+    const owner = await http.owner();
+    const search = await owner.send("Show dosa options");
+    const request = { conversation_id: owner.id, client_id: crypto.randomUUID(), revision: search.revision, text: "Pick the first option" };
+    dropAdd = true;
+    try {
+      expect(await (await http.post("/api/chat", request, owner.bearer)).text()).toContain("CHECK_CART");
+      const active = await owner.read();
+      const turn = active.turns.at(-1)!;
+      expect(turn.status).toBe("running");
+      expect((await http.post("/api/chat", request, owner.bearer)).status).toBe(409);
+      await getDatabase().update(turns).set({ leaseUntil: sql`clock_timestamp() - interval '1 second'` }).where(eq(turns.id, turn.id));
+      const resumed = await owner.read();
+      expect(resumed.turns.at(-1)).toMatchObject({ status: "interrupted", result: { cart: { items: [{ quantity: 1 }] } } });
+      expect(await (await http.post("/api/chat", request, owner.bearer)).text()).toContain("event: done");
+      expect((await owner.read()).state.cartVersion).toBe(1);
+    } finally { dropAdd = false; }
+  });
 
   it("asks one question in an independent thread and resolves an ambiguous allergen before browsing", async () => {
     const owner = await http.owner();

@@ -5,6 +5,13 @@ const numberPattern = "(\\d+|" + numbers.join("|") + ")";
 function count(raw: string) {
   return /^\d+$/.test(raw) ? Number(raw) : numbers.indexOf(raw);
 }
+
+export function requestedQuantity(text: string) {
+  if (/[\d][./-]\d|\b(?:under|below|budget|minutes?|instead|unless|or|if)\b/i.test(text)) return undefined;
+  const values = [...text.toLowerCase().matchAll(new RegExp("\\b" + numberPattern + "\\b", "g"))];
+  const quantity = values.length === 1 ? count(values[0][1]) : undefined;
+  return quantity && quantity <= 50 ? quantity : undefined;
+}
 export const affirmative = /^(?:yes|yes please|confirm|approve|go ahead)[.!]?$/i;
 export const negative = /^(?:no|no thanks|decline|keep (?:it|my cart))[.!]?$/i;
 export function editIntent(text: string) {
