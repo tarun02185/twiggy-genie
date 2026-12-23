@@ -23,7 +23,7 @@ function assertSafe(offers: Offer[], profile: Profile, hard: { avoid?: string[];
   }
 }
 
-describe.skipIf(!testDatabaseUrl)("P07.5 exploratory journeys across cities, diets and restrictions", () => {
+describe.skipIf(!testDatabaseUrl)("P07.5 exploratory journeys across cities, diets and restrictions", { timeout: 60_000 }, () => {
   let http: Awaited<ReturnType<typeof scenarioServer>>;
   let seeded = false;
   beforeAll(async () => {

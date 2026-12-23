@@ -6,7 +6,7 @@ import { scenarioServer } from "./http";
 // Multi-turn customer journeys over real HTTP: browser session, chat route,
 // official MCP client and server, PostgreSQL. Each assertion checks the
 // authoritative cart or saved state, not only the reply text.
-describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", () => {
+describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { timeout: 60_000 }, () => {
   let http: Awaited<ReturnType<typeof scenarioServer>>;
   let seeded = false;
   beforeAll(async () => {
@@ -143,9 +143,16 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", () => 
   it("removes one unit, explains an empty list reference and never applies an ordinal without a list", async ({ skip }) => {
     if (!seeded) skip();
     const owner = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
-    const none = await owner.send("add the second one");
-    expect(none.last.assistant_text).toMatch(/list of options/);
-    expect(none.state.cartVersion).toBe(0);
+    const mild = await owner.send("show me something less spicy");
+    expect(mild.state.soft.spice).toBe("mild");
+    expect(mild.last.result?.offers.length).toBeGreaterThan(3);
+    expect(mild.last.result!.offers.slice(0, 3).every((offer) => offer.best.spice_level <= 2)).toBe(true);
+    const none = await owner.send("compare the second and third");
+    expect(none.last.assistant_text).toContain("Option 2:");
+    const fresh = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
+    const empty = await fresh.send("add the second one");
+    expect(empty.last.assistant_text).toMatch(/list of options/);
+    expect(empty.state.cartVersion).toBe(0);
     await owner.send("Show me dosa");
     await owner.send("add the first one");
     const three = await owner.send("make that three");

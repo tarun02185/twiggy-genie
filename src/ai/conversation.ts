@@ -15,7 +15,7 @@ import { issueDiscoveryCredential } from "../server/credentials";
 import { discoveryConstraints } from "./discovery-input";
 import { proposeIntent, type Proposal } from "./discovery-workflow";
 import {
-  backIntent, budgetIntent, compareIntent, countWord, escapeIntent, joinWords, moreIntent, pluralize, quantityOf,
+  backIntent, budgetIntent, compareIntent, countWord, escapeIntent, foodTerms, joinWords, moreIntent, pluralize, quantityOf,
   refinement, restrictionSummary, rupees, type BudgetIntent, type Refinement,
 } from "./language";
 import { isPronoun, mentionedPositions, resolveIn, type Referable } from "./references";
@@ -685,6 +685,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
     let command = editIntent(text);
     const change = refinement(text);
+    let preferenceOnly = false;
     if (!command && active?.kind === "clarify") {
       const options = active.action === "add" ? visible.map(referable)
         : (await liveCart()).items.map((line) => ({ id: line.dish_id, name: line.name, price: line.unit_price }));
@@ -736,11 +737,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         const word = change.kind === "cheaper" ? "cheaper" : change.kind === "spicier" ? "spicier" : "milder";
         return end(unmet === page.offers.length ? "Nothing " + word + " fits " + summary() + ", so these are the closest I have." : "Here are " + word + " options that fit " + summary() + ".");
       }
-      if (!list) {
-        if (change.kind === "less_spicy") state.soft = { ...state.soft, spice: "mild" };
-        else if (change.kind === "spicier") state.soft = { ...state.soft, spice: "hot" };
-        else return end("What kind of dish should I look for?");
-      }
+      if (!list && change.kind !== "less_spicy" && change.kind !== "spicier") return end("What kind of dish should I look for?");
+      // Nothing on screen to compare against: search with the taste preference itself.
+      preferenceOnly = true;
     }
 
     if (command) {
@@ -883,9 +882,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (/^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
       return end("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?");
     }
-    const plan: Proposal | null = food && hasExplicitFoodIntent(text, food)
-      ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
-      : await proposeIntent(text, signal, usage);
+    const plan: Proposal | null = preferenceOnly ? { action: "search", hard: {}, soft: {}, unresolved: [] }
+      : food && hasExplicitFoodIntent(text, food)
+        ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
+        : await proposeIntent(text, signal, usage);
     if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "I couldn't interpret that just now. Please try again, or name a dish or cuisine.");
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
     if (needsClarification && !food?.query && !hot && !Object.keys(parsed.hard).length) {
@@ -902,8 +902,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (hot && plan.hard.min_spice === 4) delete plan.hard.min_spice;
     state.hard = mergeRestrictions(state.hard, plan.hard);
     // Soft taste preferences are temporary: a new request replaces the previous one.
-    state.soft = { ...plan.soft, ...(hot && { spice: "hot" as const }), ...(/\b(?:mild|not too spicy)\b/i.test(text) && !hot && { spice: "mild" as const }) };
-    if (!change && !hot && !plan.soft.spice && !/\b(?:mild|not too spicy)\b/i.test(text)) delete state.soft.spice;
+    const softSpice = hot || change?.kind === "spicier" ? "hot" as const
+      : /\b(?:mild|not too spicy)\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
+    state.soft = { ...plan.soft, ...(softSpice && { spice: softSpice }) };
+    if (!softSpice) delete state.soft.spice;
     if (plan.action === "set" && /\b(?:bump|bring|adjust|raise|lower|cut|set|change|make)\b.*\b(?:to|at)\b/i.test(text)) {
       const wanted = requestedQuantity(text);
       if (!wanted || wanted !== plan.quantity) return end("How many servings should the selected dish have?");
@@ -920,12 +922,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     if (plan.action === "view") { const cart = await liveCart(); return end(cartLine(cart)); }
     if (!["search", "add", "clarify", "menu"].includes(plan.action)) return end("Would you like to find a dish or change your cart?");
-    const query = food ? food.query : plan.query;
+    // Model queries can carry adjectives ("paneer comforting dish"); search on the food words only.
+    const query = foodTerms(food ? food.query : plan.query);
+    const dishWords = food?.dish ? foodTerms(food.dish) : undefined;
     const prefer = preferenceFor(state.soft);
     const filters: Filters = { ...state.hard, query };
     const result = await call("search_restaurants", { filters, prefer, limit: pageSize });
     const eligible = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
-      && (!food?.dish || namedMatch(o.best.name, food.dish)));
+      && (!dishWords || namedMatch(o.best.name, dishWords)));
     if (!eligible.length) {
       // Find the limiting flexible constraint (never diet or allergens) with one extra read.
       const relaxable = (["max_total", "max_eta", "max_price"] as const).filter((key) => state.hard[key] !== undefined);
@@ -933,7 +937,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         const loose: Filters = { ...state.hard, query };
         for (const key of relaxable) delete loose[key];
         const wider = await call("search_restaurants", { filters: loose, prefer, limit: 3 });
-        const near = wider.matches.filter(o => !food?.dish || namedMatch(o.best.name, food.dish));
+        const near = wider.matches.filter(o => !dishWords || namedMatch(o.best.name, dishWords));
         if (near.length) {
           const cheapest = [...near].sort((a, b) => a.best.price - b.best.price)[0];
           const fastest = [...near].sort((a, b) => a.best.eta - b.best.eta)[0];
@@ -959,7 +963,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const extra: Offer[] = [];
       for (const restaurant of eligible.slice(0, 2).map((offer) => offer.restaurant)) {
         const menu = await call("get_menu", { restaurant_id: restaurant.restaurant_id, filters, prefer, limit: 8 });
-        extra.push(...menu.dishes.filter((dish) => !food?.dish || namedMatch(dish.name, food.dish)).map((best) => ({ best, restaurant: menu.restaurant })));
+        extra.push(...menu.dishes.filter((dish) => !dishWords || namedMatch(dish.name, dishWords)).map((best) => ({ best, restaurant: menu.restaurant })));
       }
       const unique = new Map([...eligible, ...extra].map((offer) => [offer.best.dish_id, offer]));
       shownOffers = rankOffers([...unique.values()], normalizedName(query), prefer).slice(0, pageSize);

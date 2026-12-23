@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetIntent, refinement, restrictionSummary } from "../../src/ai/language";
+import { budgetIntent, foodTerms, refinement, restrictionSummary } from "../../src/ai/language";
 import { isPronoun, mentionedPositions, resolveIn } from "../../src/ai/references";
 import { editIntent } from "../../src/ai/turn-intent";
 
@@ -82,4 +82,11 @@ describe("follow-up intents", () => {
       .toBe("Jain, no gluten or peanuts, up to ₹299");
     expect(restrictionSummary({ diet: "nonveg", allergens: [] }, {})).toBe("");
   });
+});
+
+it("keeps only food words from a proposed query", () => {
+  expect(foodTerms("paneer comforting dish")).toBe("paneer");
+  expect(foodTerms("spicy paneer tikka")).toBe("paneer tikka");
+  expect(foodTerms("Garden Kitchen 12")).toBe("garden kitchen 12");
+  expect(foodTerms("something tasty")).toBeUndefined();
 });

@@ -88,3 +88,15 @@ export const escapeIntent = /^(?:(?:no,?\s*)?(?:cancel|stop|never ?mind|nevermin
 export const moreIntent = /^(?:(?:please |can you |could you )?(?:show|give|see|load|list)(?: me)? (?:some |a few )?(?:more|other|another|different|the next|next)(?: \w+)?(?: options| dishes| choices| results| ones| restaurants)?|more(?: options| please)?|any(?:thing| other)? (?:else|more)\??|what else(?: is there)?|next(?: page)?|show more)[.!?]?$/i;
 export const backIntent = /\b(?:go back|back to|previous|earlier|last) (?:to )?(?:the )?(?:previous |earlier |last |first |original )?(?:options|list|results|recommendations|suggestions|dishes|choices)\b|\b(?:show|see) (?:the )?(?:previous|earlier|original) (?:options|list|results|dishes)(?: again)?\b/i;
 export const compareIntent = /^(?:please )?(?:compare|difference between|what(?:'s| is) the difference between|which is better[,:]?)\b/i;
+
+const descriptive = new Set(["something", "anything", "dish", "dishes", "food", "meal", "item", "comforting", "comfort", "tasty", "nice",
+  "good", "great", "delicious", "yummy", "hearty", "filling", "quick", "light", "heavy", "spicy", "mild", "hot", "healthy", "fresh",
+  "craving", "crave", "some", "a", "an", "the", "with", "of", "for", "me", "please", "really", "very", "kind", "type", "style", "lovely",
+  "proper", "simple", "warm", "fancy", "cheap", "cheaper", "affordable", "best", "top", "popular", "option", "options"]);
+
+/** Keep the food words of a model-proposed query: "paneer comforting dish" → "paneer". */
+export function foodTerms(query: string | undefined) {
+  if (!query) return undefined;
+  const kept = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word && !descriptive.has(word));
+  return kept.length ? kept.join(" ") : undefined;
+}
