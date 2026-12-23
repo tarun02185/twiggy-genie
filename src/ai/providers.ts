@@ -48,7 +48,10 @@ const providers: Record<ModelUsage["provider"], Provider> = {
               controller.enqueue({ type: "stream-start", warnings: [] });
               controller.enqueue({
                 type: "tool-call", toolCallId: "fixture-plan", toolName: "propose_intent",
-                input: JSON.stringify({ action: /^order\b/i.test(text) ? "add" : "search", query, hard: {}, soft: {}, unresolved: [] }),
+                // "craving" emulates a live proposal that names a food but still asks to clarify.
+                input: JSON.stringify(/\bcraving\b/i.test(text)
+                  ? { action: "clarify", query: query ? query + " comforting dish" : undefined, hard: {}, soft: {}, unresolved: ["preference"] }
+                  : { action: /^order\b/i.test(text) ? "add" : "search", query, hard: {}, soft: {}, unresolved: [] }),
               });
               controller.enqueue({
                 type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" },

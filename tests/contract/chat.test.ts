@@ -80,7 +80,10 @@ describe.skipIf(!testDatabaseUrl)("durable Genie discovery over HTTP", () => {
     expect(sse).toContain('"name":"search_restaurants","phase":"end"');
     expect(sse).toContain("event: done");
     expect(sse).not.toContain(token);
-    expect(mcpToolTraffic - before).toBe(2);
+    // Search, view_cart and, for a dish found at only a few restaurants, their matching menus. Never above the cap.
+    const used = mcpToolTraffic - before;
+    expect(used).toBeGreaterThanOrEqual(2);
+    expect(used).toBeLessThanOrEqual(6);
 
     const details = await fetch(`${http.origin}/api/conversations/${id}`, { headers: { Authorization: `Bearer ${token}` } });
     const replay = await details.json() as { revision: number; turns: { user_text: string; status: string }[] };
@@ -91,7 +94,7 @@ describe.skipIf(!testDatabaseUrl)("durable Genie discovery over HTTP", () => {
 
     const duplicate = await post("/api/chat", body, token);
     expect(await duplicate.text()).toContain("event: done");
-    expect(mcpToolTraffic - before).toBe(2);
+    expect(mcpToolTraffic - before).toBe(used);
     expect((await post("/api/chat", { ...body, text: "A different request." }, token)).status).toBe(409);
     expect((await post("/api/chat", { ...body, client_id: randomUUID() }, token)).status).toBe(409);
 

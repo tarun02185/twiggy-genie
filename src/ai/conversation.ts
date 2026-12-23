@@ -888,7 +888,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         : await proposeIntent(text, signal, usage);
     if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "I couldn't interpret that just now. Please try again, or name a dish or cuisine.");
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
-    if (needsClarification && !food?.query && !hot && !Object.keys(parsed.hard).length) {
+    // A request that names a food is searched even if the model wanted to clarify; the results are the question.
+    if (needsClarification && !food?.query && !foodTerms(plan.query) && !hot && !Object.keys(parsed.hard).length) {
       return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
     }
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
@@ -928,8 +929,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const prefer = preferenceFor(state.soft);
     const filters: Filters = { ...state.hard, query };
     const result = await call("search_restaurants", { filters, prefer, limit: pageSize });
-    const eligible = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
+    const scoped = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
       && (!dishWords || namedMatch(o.best.name, dishWords)));
+    // Prefer dishes named after the food; keep restaurant or cuisine matches only when none are.
+    const byName = query && !food?.restaurant ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
+    const eligible = byName.length ? byName : scoped;
     if (!eligible.length) {
       // Find the limiting flexible constraint (never diet or allergens) with one extra read.
       const relaxable = (["max_total", "max_eta", "max_price"] as const).filter((key) => state.hard[key] !== undefined);
@@ -963,7 +967,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const extra: Offer[] = [];
       for (const restaurant of eligible.slice(0, 2).map((offer) => offer.restaurant)) {
         const menu = await call("get_menu", { restaurant_id: restaurant.restaurant_id, filters, prefer, limit: 8 });
-        extra.push(...menu.dishes.filter((dish) => !dishWords || namedMatch(dish.name, dishWords)).map((best) => ({ best, restaurant: menu.restaurant })));
+        const words = dishWords ?? (byName.length ? query : undefined);
+        extra.push(...menu.dishes.filter((dish) => !words || namedMatch(dish.name, words)).map((best) => ({ best, restaurant: menu.restaurant })));
       }
       const unique = new Map([...eligible, ...extra].map((offer) => [offer.best.dish_id, offer]));
       shownOffers = rankOffers([...unique.values()], normalizedName(query), prefer).slice(0, pageSize);
@@ -971,7 +976,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       matchingCount = unique.size;
     }
     showList("recommendations", shownOffers, { query, prefer }, { next_offset: nextOffset, matching: matchingCount, title: query ? "Options for " + query : "Recommendations" });
-    if (needsClarification) return end("Which of these would you like?");
+    if (needsClarification) return end("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?");
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end("Which dish or cuisine would you like?");
       const pick = itemOf(eligible[0]);

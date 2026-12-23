@@ -149,6 +149,9 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     expect(mild.last.result!.offers.slice(0, 3).every((offer) => offer.best.spice_level <= 2)).toBe(true);
     const none = await owner.send("compare the second and third");
     expect(none.last.assistant_text).toContain("Option 2:");
+    const craving = await owner.send("I'm craving something comforting with dosa");
+    expect(craving.last.assistant_text).toMatch(/^Here are some dosa options/);
+    expect(craving.last.result?.offers.every((offer) => /dosa/i.test(offer.best.name))).toBe(true);
     const fresh = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
     const empty = await fresh.send("add the second one");
     expect(empty.last.assistant_text).toMatch(/list of options/);
