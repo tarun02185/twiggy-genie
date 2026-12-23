@@ -722,12 +722,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (cart.items.length > 1) return end(whichCart(cart, change.kind === "less_spicy" ? "find a milder alternative for" : "find an alternative for"));
       const list = state.list;
       if (list && list.items.length && list.kind !== "replacements") {
-        const spices = list.items.slice(0, 3).map((item) => item.spice);
+        // Relative to the top suggestion the customer is reacting to.
+        const anchor = list.items[0];
         const prices = list.items.slice(0, 3).map((item) => item.price);
         const prefer: Preferences = { ...list.request.prefer };
         const extra: Filters = { ...list.request.extra };
-        if (change.kind === "less_spicy") { delete prefer.min_spice; prefer.max_spice = Math.max(0, Math.min(...spices) - 1); state.soft = { ...state.soft, spice: undefined }; }
-        if (change.kind === "spicier") { delete prefer.max_spice; prefer.min_spice = Math.min(5, Math.max(...spices) + 1); }
+        if (change.kind === "less_spicy") { delete prefer.min_spice; prefer.max_spice = Math.max(0, anchor.spice - 1); state.soft = { ...state.soft, spice: "mild" }; }
+        if (change.kind === "spicier") { delete prefer.max_spice; prefer.min_spice = Math.min(5, anchor.spice + 1); state.soft = { ...state.soft, spice: "hot" }; }
         if (change.kind === "cheaper") extra.max_price = Math.max(0, Math.min(...prices) - 1);
         const request = { ...list.request, prefer, ...(Object.keys(extra).length && { extra }) };
         const page = await fetchPage({ ...list, request }, 0, pageSize);

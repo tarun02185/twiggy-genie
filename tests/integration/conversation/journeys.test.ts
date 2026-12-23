@@ -162,6 +162,13 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     const empty = await fresh.send("add the second one");
     expect(empty.last.assistant_text).toMatch(/list of options/);
     expect(empty.state.cartVersion).toBe(0);
+    const dosa = await owner.send("Show me dosa");
+    const top = dosa.last.result!.offers[0].best.spice_level;
+    const milder = await owner.send("show me something less spicy");
+    if (top > 0) {
+      expect(milder.last.assistant_text).toMatch(/^Here are milder options/);
+      expect(milder.last.result!.offers[0].best.spice_level).toBeLessThan(top);
+    }
     await owner.send("Show me dosa");
     await owner.send("add the first one");
     const three = await owner.send("make that three");
