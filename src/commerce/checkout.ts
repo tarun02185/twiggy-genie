@@ -78,6 +78,10 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
     const hard = mergeRestrictions(basket.hard, incoming);
     const candidate = { ...basket, hard };
     const checked = await inspectBasket(tx, context.profile, candidate);
+    // An allergy the customer mentioned but has not resolved must be settled before reviewing a dish that declares it.
+    const caution = state?.caution;
+    const risky = caution && checked.menu.find((dish) => dish.allergens.some((allergen) => caution.avoid.includes(allergen)));
+    if (risky && caution) throw new CommerceError("CLARIFICATION_REQUIRED", `${risky.name} in your cart may conflict with the allergy you mentioned. ${caution.question}`);
     if (checked.priceChanged) {
       await refreshPrices(tx, ownerId, context, checked);
       return stale();

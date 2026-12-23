@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { cartSchema, dishIdSchema, filtersSchema, offerSchema, preferencesSchema, restaurantIdSchema, toolErrorSchema } from "./discovery";
 import { orderSchema } from "./checkout";
+import { allergenSchema } from "./identity";
 
 export const chatInput = z.strictObject({
   conversation_id: z.uuid(),
@@ -29,7 +30,7 @@ export const activeList = z.strictObject({
   // How to fetch the next page or show the list again. Hard limits come from state.hard at use time.
   request: z.strictObject({
     query: z.string().max(100).optional(), prefer: preferencesSchema.optional(), restaurantId: restaurantIdSchema.optional(),
-    source: dishIdSchema.optional(), lessSpicy: z.boolean().optional(),
+    source: dishIdSchema.optional(), lessSpicy: z.boolean().optional(), group: z.enum(["restaurant", "dish"]).optional(),
     // Temporary filters for this list only (e.g. cheaper than the current dish). Never persisted as hard limits.
     extra: filtersSchema.omit({ query: true }).optional(),
   }),
@@ -38,9 +39,10 @@ export const activeList = z.strictObject({
   matching: count.optional(),
   title: z.string().max(200),
 });
+const extraLines = z.array(z.strictObject({ dishId: dishIdSchema, quantity: z.number().int().min(1).max(50) })).max(4);
 const followUp = z.strictObject({
   action: z.enum(["add", "set", "swap"]), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
-  replacement: dishIdSchema.optional(), name: z.string().max(160),
+  replacement: dishIdSchema.optional(), name: z.string().max(160), extra: extraLines.optional(),
 });
 
 export const conversationState = z.strictObject({
@@ -53,7 +55,7 @@ export const conversationState = z.strictObject({
   focus: dishIdSchema.nullable(),
   pending: z.discriminatedUnion("kind", [z.strictObject({
     kind: z.literal("switch"), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
-    version: z.number().int().nonnegative(), sessionId: z.string(), expiresAt: z.number().int(),
+    version: z.number().int().nonnegative(), sessionId: z.string(), expiresAt: z.number().int(), extra: extraLines.optional(),
   }), z.strictObject({
     kind: z.literal("clarify"), action: z.enum(["add", "set", "increment", "remove"]), options: z.array(dishIdSchema).max(3),
     quantity: z.number().int().min(1).max(50), version: z.number().int().nonnegative(), expiresAt: z.number().int(),
@@ -75,6 +77,12 @@ export const conversationState = z.strictObject({
     dishId: dishIdSchema, name: z.string().max(160), quantity: z.number().int().min(1).max(50), restaurantId: restaurantIdSchema,
   }).nullable().default(null),
   budgetOrigin: z.enum(["message", "revision"]).nullable().default(null),
+  // An allergy the customer mentioned but has not resolved (e.g. "nuts" without
+  // saying peanuts or tree nuts). Reads leave these allergens out and writes of a
+  // dish that declares one need clarification first. Never weakens a restriction.
+  caution: z.strictObject({ avoid: z.array(allergenSchema).min(1).max(7), question: z.string().max(160) }).nullable().default(null),
+  // Which the customer touched last: a displayed list or the cart. Anchors relative requests.
+  topic: z.enum(["list", "cart"]).nullable().default(null),
 });
 
 export const toolTrace = z.strictObject({

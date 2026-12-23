@@ -7,10 +7,14 @@ const write = {
 };
 const quantity = z.number().int().min(1).max(50);
 const filters = filtersSchema.default({});
+// Extra dishes added in the same atomic change: every line is validated together
+// against the projected basket, and either all are added or none are.
+const additionalItems = z.array(z.strictObject({ dish_id: dishIdSchema, quantity })).min(1).max(4);
 
 export const cartTools = {
   add_to_cart: {
-    input: z.strictObject({ ...write, dish_id: dishIdSchema, quantity: quantity.default(1), filters, replace_cart: z.boolean().default(false) }),
+    input: z.strictObject({ ...write, dish_id: dishIdSchema, quantity: quantity.default(1), filters, replace_cart: z.boolean().default(false),
+      additional_items: additionalItems.optional() }),
     output: envelope(cartSchema),
   },
   update_cart_item: {

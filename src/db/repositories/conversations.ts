@@ -69,7 +69,7 @@ export function initialState(context: Pick<ChatContext, "profileRevision" | "car
   return {
     schemaVersion: 1, profileRevision: context.profileRevision, cartVersion: context.cartVersion,
     hard: {}, soft: {}, choices: [], focus: null, pending: null, reviewId: null, lastOrderId: null, locale: "en",
-    list: null, previousList: null, replace: null, budgetOrigin: null,
+    list: null, previousList: null, replace: null, budgetOrigin: null, caution: null, topic: null,
   };
 }
 
@@ -92,6 +92,10 @@ function currentState(context: ChatContext, state: unknown): ConversationState {
     const list = keep(saved.data.list);
     return { ...initialState(context), hard: saved.data.hard, soft: saved.data.soft, lastOrderId: saved.data.lastOrderId,
       budgetOrigin: saved.data.budgetOrigin, list, previousList: keep(saved.data.previousList),
+      // An unresolved allergy is safety context, so it survives cart and profile changes.
+      caution: saved.data.caution,
+      // A cart change elsewhere (e.g. a card's Add button) makes the cart the latest topic.
+      topic: saved.data.cartVersion !== context.cartVersion ? "cart" : list ? saved.data.topic : null,
       choices: list ? list.items.map((item) => item.id) : [],
       pending: saved.data.pending?.kind === "restriction" ? { ...saved.data.pending, version: context.cartVersion } : null };
   }

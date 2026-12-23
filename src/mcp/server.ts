@@ -39,7 +39,7 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   };
 
   server.registerTool("search_restaurants", {
-    description: "Find open restaurants with a dish matching the current user's dietary needs and filters.",
+    description: "Find open restaurants with a dish matching the current user's dietary needs and filters. Set group to \"dish\" to list every eligible dish across restaurants instead of one per restaurant.",
     inputSchema: discoveryTools.search_restaurants.input,
     outputSchema: discoveryTools.search_restaurants.output,
     annotations: readOnly,
@@ -60,7 +60,7 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   }, () => result("view_cart", traceId, () => viewCart(db, ownerId, principal.kind === "genie" ? principal.conversationId : null)));
   const writes = { readOnlyHint: false, openWorldHint: false, destructiveHint: true };
   server.registerTool("add_to_cart", {
-    description: "Add units of a dish. Only set replace_cart after the user approves replacing a different restaurant's cart.",
+    description: "Add units of a dish, optionally with additional_items from the same restaurant in one all-or-nothing change. Only set replace_cart after the user approves replacing a different restaurant's cart.",
     inputSchema: cartTools.add_to_cart.input, outputSchema: cartTools.add_to_cart.output, annotations: writes,
   }, (args) => result("add_to_cart", traceId, () => standard(() => mutateCart(db, principal, { name: "add_to_cart", args }))));
   server.registerTool("update_cart_item", {

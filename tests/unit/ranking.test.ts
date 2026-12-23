@@ -58,4 +58,23 @@ describe("preference-aware ranking", () => {
     expect(diversify(rank([a, b, c])).map((entry) => entry.offer.best.dish_id)).toEqual([a.best.dish_id, c.best.dish_id, b.best.dish_id]);
     expect(baseDishName("Millet Khichdi (Combo)")).toBe("millet khichdi");
   });
+
+  it("deals equal matches round-robin across restaurants without lifting any above a closer match", () => {
+    const at = (restaurant: string, name: string, spice: number, rating: number) => {
+      const entry = offer(name, spice, rating);
+      entry.restaurant = { ...entry.restaurant, restaurant_id: restaurant };
+      return entry;
+    };
+    const a1 = at("R101", "Masala Dosa", 4, 4.9);
+    const a2 = at("R101", "Mysore Masala Dosa", 4, 4.8);
+    const a3 = at("R101", "Rava Dosa", 4, 4.7);
+    const b1 = at("R102", "Paper Dosa", 4, 4.1);
+    const c1 = at("R103", "Onion Dosa", 4, 3.9);
+    const b2 = at("R102", "Set Dosa", 4, 3.5);
+    const mild = at("R104", "Plain Dosa", 1, 5);
+    const ordered = diversify(rank([a1, a2, a3, b1, c1, b2, mild], { min_spice: 4 }), { restaurants: true }).map((entry) => entry.offer.best.dish_id);
+    expect(ordered).toEqual([a1, b1, c1, a2, b2, a3, mild].map((entry) => entry.best.dish_id));
+    // Without the option the order is rating order, as before.
+    expect(diversify(rank([a1, a2, b1], { min_spice: 4 })).map((entry) => entry.offer.best.dish_id)).toEqual([a1, a2, b1].map((entry) => entry.best.dish_id));
+  });
 });

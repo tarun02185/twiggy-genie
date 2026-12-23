@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { editPlan } from "../db/repositories/conversations";
 import type { CartMutation } from "../contracts/cart";
 import { conversationState } from "../contracts/chat";
@@ -195,18 +195,35 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     if (name === "swap_cart_item" && targetId === args.dish_id) {
       throw new CommerceError("FILTER_CONFLICT", "Select a different dish to swap.");
     }
-    const [target] = name === "add_to_cart" || name === "swap_cart_item"
-      ? await tx.select().from(dishes).where(eq(dishes.id, targetId)) : [];
+    // Every dish an add brings in, validated together below; one receipt covers them all.
+    const requested = name === "add_to_cart"
+      ? [{ dish_id: args.dish_id, quantity: mutation.args.quantity }, ...(mutation.args.additional_items ?? [])] : [];
+    if (new Set(requested.map((item) => item.dish_id)).size !== requested.length) {
+      throw new CommerceError("INVALID_INPUT", "List each dish once in a cart change.");
+    }
+    const wantedIds = name === "add_to_cart" ? requested.map((item) => item.dish_id) : name === "swap_cart_item" ? [targetId] : [];
+    const targetRows = wantedIds.length ? await tx.select().from(dishes).where(inArray(dishes.id, wantedIds)) : [];
+    const target = targetRows.find((row) => row.id === targetId);
     const restaurantId = name === "add_to_cart" ? target?.restaurantId : basket.restaurantId;
-    if (!restaurantId || ((name === "add_to_cart" || name === "swap_cart_item") && !target)) {
+    if (!restaurantId || targetRows.length !== wantedIds.length) {
       throw new CommerceError("NOT_FOUND", "Dish is unavailable.");
+    }
+    if (targetRows.some((row) => row.restaurantId !== restaurantId)) {
+      throw new CommerceError("FILTER_CONFLICT", name === "swap_cart_item"
+        ? "Swaps require a dish from the same restaurant." : "A cart holds dishes from one restaurant. Add dishes from one restaurant at a time.");
     }
     const catalogue = await cityDishes(tx, profile, restaurantId, true);
     if (name === "add_to_cart" && !catalogue.restaurants.has(restaurantId)) {
       throw new CommerceError("NOT_FOUND", "Dish is unavailable.");
     }
-    if (name === "swap_cart_item" && target?.restaurantId !== restaurantId) {
-      throw new CommerceError("FILTER_CONFLICT", "Swaps require a dish from the same restaurant.");
+    // An unresolved allergy blocks bringing in (or adding more of) a dish that declares it.
+    const caution = state?.caution;
+    const touched = name === "update_cart_item" && line && mutation.args.quantity > line.quantity ? [args.dish_id] : wantedIds;
+    const risky = caution && name !== "remove_from_cart"
+      ? catalogue.rows.find((row) => touched.includes(row.id) && row.allergens.some((allergen) => caution.avoid.includes(allergen))) : undefined;
+    if (risky && caution) {
+      const listed = risky.allergens.filter((allergen) => caution.avoid.includes(allergen)).map((allergen) => allergen === "tree_nut" ? "tree nuts" : allergen === "peanut" ? "peanuts" : allergen);
+      throw new CommerceError("CLARIFICATION_REQUIRED", `${risky.name} lists ${listed.join(" and ")}. ${caution.question}`);
     }
 
     const switching = basket.restaurantId !== null && restaurantId !== basket.restaurantId;
@@ -214,18 +231,25 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     const candidate = new Map(additions.map((item) => [item.dishId, item]));
     if (name === "remove_from_cart" || name === "swap_cart_item") candidate.delete(args.dish_id);
     if (name === "update_cart_item" && line) candidate.set(line.dishId, { ...line, quantity: mutation.args.quantity });
-    if (target) {
+    if (name === "swap_cart_item" && target) {
       const existing = candidate.get(targetId);
       let predicates = existing?.predicates ?? {};
-      if (name === "swap_cart_item" && plan?.lessSpicy) {
+      if (plan?.lessSpicy) {
         const original = catalogue.rows.find((row) => row.id === args.dish_id);
         if (!original || target.spiceLevel >= original.spiceLevel) throw new CommerceError("FILTER_CONFLICT", "Choose a milder replacement.");
         predicates = mergeRestrictions(predicates, { max_spice: original.spiceLevel - 1 });
       }
       candidate.set(targetId, {
         ownerId, restaurantId, dishId: targetId, pricePaise: target.pricePaise,
-        quantity: (existing?.quantity ?? 0) + (name === "add_to_cart" ? mutation.args.quantity : line!.quantity),
-        predicates,
+        quantity: (existing?.quantity ?? 0) + line!.quantity, predicates,
+      });
+    }
+    for (const item of requested) {
+      const row = targetRows.find((dish) => dish.id === item.dish_id)!;
+      const existing = candidate.get(item.dish_id);
+      candidate.set(item.dish_id, {
+        ownerId, restaurantId, dishId: item.dish_id, pricePaise: row.pricePaise,
+        quantity: (existing?.quantity ?? 0) + item.quantity, predicates: existing?.predicates ?? {},
       });
     }
     const lines = [...candidate.values()].sort((a, b) => a.dishId.localeCompare(b.dishId));
@@ -237,16 +261,18 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       const sessionId = principal.kind === "genie" ? principal.sessionId : null;
       const pending = state?.pending;
       const now = Date.now();
+      const extra = mutation.args.additional_items?.map((item) => ({ dishId: item.dish_id, quantity: item.quantity }));
       if (!mutation.args.replace_cart) {
         if (roomScope && state && sessionId) await tx.update(conversations).set({
           state: { ...state, pending: { kind: "switch", dishId: targetId, quantity: mutation.args.quantity,
-            version: basket.version, sessionId, expiresAt: now + 120_000 } },
+            version: basket.version, sessionId, expiresAt: now + 120_000, ...(extra && { extra }) } },
         }).where(roomScope);
         return new CommerceError("RESTAURANT_SWITCH", "Replace your current cart with this dish?", false, { version: basket.version });
       }
       if (args.expected_version === undefined || (principal.kind === "genie" && (
         pending?.kind !== "switch" || pending.sessionId !== sessionId || pending.version !== basket.version
         || pending.dishId !== targetId || pending.quantity !== mutation.args.quantity || pending.expiresAt <= now
+        || !isDeepStrictEqual(pending.extra ?? [], extra ?? [])
       ))) throw new CommerceError("RESTAURANT_SWITCH", "Review and approve the current cart replacement first.");
     }
 
@@ -267,7 +293,8 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
         ...item, pricePaise: prices.get(item.dishId) ?? item.pricePaise,
       })));
       if (roomScope && room && state) await tx.update(conversations).set({
-        state: { ...state, profileRevision: profile.revision, cartVersion: checked.cart.version, pending: null,
+        // Any cart write in this conversation (chat or a card button) makes the cart the latest topic.
+        state: { ...state, profileRevision: profile.revision, cartVersion: checked.cart.version, pending: null, topic: "cart",
           focus: target ? targetId : name === "update_cart_item" ? args.dish_id : null, reviewId: null,
           // A completed swap or removal ends replacement mode for that line and retires its replacement list.
           replace: state.replace && name !== "swap_cart_item" && lines.some((item) => item.dishId === state.replace!.dishId) ? state.replace : null,

@@ -36,7 +36,9 @@ const page = {
   offset: count.default(0),
 };
 
-export const searchInput = z.strictObject(page);
+// "restaurant" (default) returns the best dish of each restaurant. "dish" returns every
+// eligible dish across restaurants, ranked, with restaurant variety among equal matches.
+export const searchInput = z.strictObject({ ...page, group: z.enum(["restaurant", "dish"]).optional() });
 export const menuInput = z.strictObject({ restaurant_id: restaurantIdSchema, ...page, include_unavailable: z.boolean().optional() });
 export const viewInput = z.strictObject({});
 

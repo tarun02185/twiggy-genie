@@ -76,11 +76,13 @@ export function baseDishName(name: string) {
 }
 
 /**
- * Within each group of equally good matches, defer repeats of a dish already
- * shown so meaningfully different options surface first. A repeat is never
- * moved above a closer match and is never dropped.
+ * Within each group of equally good matches, surface meaningfully different
+ * options first. With `restaurants`, entries are dealt round-robin across
+ * restaurants (each restaurant's best dish, then each one's second, ...), keeping
+ * the existing order inside each round. Repeats of a dish name already shown are
+ * deferred within their round. Nothing moves above a closer match or is dropped.
  */
-export function diversify(ranked: RankedOffer[]): RankedOffer[] {
+export function diversify(ranked: RankedOffer[], options: { restaurants?: boolean } = {}): RankedOffer[] {
   const output: RankedOffer[] = [];
   const seen = new Set<string>();
   let index = 0;
@@ -88,14 +90,24 @@ export function diversify(ranked: RankedOffer[]): RankedOffer[] {
     const head = ranked[index];
     let end = index;
     while (end < ranked.length && ranked[end].exact === head.exact && ranked[end].tier === head.tier && ranked[end].gap === head.gap) end++;
-    const fresh: RankedOffer[] = [];
-    const repeats: RankedOffer[] = [];
+    const counts = new Map<string, number>();
+    const rounds: RankedOffer[][] = [];
     for (const entry of ranked.slice(index, end)) {
-      const key = baseDishName(entry.offer.best.name);
-      if (seen.has(key)) repeats.push(entry);
-      else { seen.add(key); fresh.push(entry); }
+      const restaurant = entry.offer.restaurant.restaurant_id;
+      const round = options.restaurants ? counts.get(restaurant) ?? 0 : 0;
+      counts.set(restaurant, round + 1);
+      (rounds[round] ??= []).push(entry);
     }
-    output.push(...fresh, ...repeats);
+    for (const round of rounds) {
+      const fresh: RankedOffer[] = [];
+      const repeats: RankedOffer[] = [];
+      for (const entry of round) {
+        const key = baseDishName(entry.offer.best.name);
+        if (seen.has(key)) repeats.push(entry);
+        else { seen.add(key); fresh.push(entry); }
+      }
+      output.push(...fresh, ...repeats);
+    }
     index = end;
   }
   return output;

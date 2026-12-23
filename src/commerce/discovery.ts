@@ -2,7 +2,7 @@ import { z } from "zod";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { turns } from "../db/schema";
 import { swapLookup } from "../db/repositories/conversations";
-import type { Dish, Filters, Preferences, Restaurant, UnavailableDish, menuInput, searchInput } from "../contracts/discovery";
+import type { Dish, Filters, Offer, Preferences, Restaurant, UnavailableDish, menuInput, searchInput } from "../contracts/discovery";
 import type { Database } from "../db/client";
 import { assessBasket, getBasket } from "./cart";
 import { cityDishes, menuDish, readOnly, type Profile, type Transaction } from "./catalogue";
@@ -116,11 +116,20 @@ async function findOffers(tx: Transaction, ownerId: string, filters: Filters, op
 export function searchRestaurants(db: Database, ownerId: string, input: z.output<typeof searchInput>) {
   return db.transaction(async (tx) => {
     const { offers } = await findOffers(tx, ownerId, input.filters, { prefer: input.prefer });
-    const unique = new Map<string, RankedOffer>();
-    for (const offer of offers) {
-      if (!unique.has(offer.offer.restaurant.restaurant_id)) unique.set(offer.offer.restaurant.restaurant_id, offer);
+    let ordered: Offer[];
+    if (input.group === "dish") {
+      // Dish-level discovery: every eligible dish in the city, not one per restaurant.
+      // When some dish names contain the query, matches found only through a
+      // restaurant or cuisine name are left out.
+      const named = offers.some((entry) => entry.tier <= 1) ? offers.filter((entry) => entry.tier <= 1) : offers;
+      ordered = diversify(named, { restaurants: true }).map(({ offer }) => offer);
+    } else {
+      const unique = new Map<string, RankedOffer>();
+      for (const offer of offers) {
+        if (!unique.has(offer.offer.restaurant.restaurant_id)) unique.set(offer.offer.restaurant.restaurant_id, offer);
+      }
+      ordered = diversify([...unique.values()]).map(({ offer }) => offer);
     }
-    const ordered = diversify([...unique.values()]).map(({ offer }) => offer);
     const result = page(ordered, input.limit, input.offset);
     return { matches: result.items, next_offset: result.next_offset, matching: ordered.length };
   }, readOnly);
