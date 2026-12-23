@@ -24,6 +24,10 @@ export default defineConfig({
         LLM_PROVIDER: "fixture",
         LLM_MODEL: "fixture-discovery",
         LLM_FALLBACK_PROVIDER: "",
+        // Recommendation features stay off unless a browser run opts in (P07.6 spec).
+        ENABLE_MEMORY: process.env.ENABLE_MEMORY ?? "",
+        ENABLE_TIME_HINTS: process.env.ENABLE_TIME_HINTS ?? "",
+        TWIGGY_TEST_CLOCK: process.env.TWIGGY_TEST_CLOCK ?? "",
       } : {}),
     } : { DATABASE_URL: "", DIRECT_DATABASE_URL: "" },
   },

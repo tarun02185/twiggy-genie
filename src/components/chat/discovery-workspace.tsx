@@ -55,7 +55,9 @@ function Message({ turn, latest, listActive, swapping, actions, onAction }: {
   const suggested = latest && turn.status !== "running" ? turn.result?.actions ?? [] : [];
   return (
     <article className="min-w-0 space-y-3">
-      <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-secondary px-4 py-3 select-text">{turn.user_text}</p>
+      {/* Welcome suggestions open the chat without a typed message. */}
+      {turn.user_text && !turn.result?.list?.welcome
+        && <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-secondary px-4 py-3 select-text">{turn.user_text}</p>}
       {turn.assistant_text && (
         <div className="group flex items-start gap-1">
           <p className="min-w-0 flex-1 whitespace-pre-wrap break-words select-text">{turn.assistant_text}</p>
@@ -83,7 +85,7 @@ function Message({ turn, latest, listActive, swapping, actions, onAction }: {
           </ul>
         </details>
       )}
-      {offers.length > 0 && <OfferCarousel offers={offers} list={turn.result?.list} latest={listActive} actions={actions}
+      {offers.length > 0 && <OfferCarousel offers={offers} list={turn.result?.list} reasons={turn.result?.reasons} latest={listActive} actions={actions}
         swapping={swapping && turn.result?.list?.kind === "replacements"} />}
     </article>
   );
@@ -156,7 +158,11 @@ function CartSummary({ cart, disabled, stale, edit, notice, profileBudget, repla
   );
 }
 
-export function DiscoveryWorkspace({ profile, initial, threads }: { profile: Profile; initial: ConversationDetail | null; threads: Thread[] }) {
+const welcomeText = "Suggestions for you";
+
+export function DiscoveryWorkspace({ profile, initial, threads, welcome = false }: {
+  profile: Profile; initial: ConversationDetail | null; threads: Thread[]; welcome?: boolean;
+}) {
   const router = useRouter();
   const [detail, setDetail] = useState(initial);
   const [recentThreads, setRecentThreads] = useState(threads);
@@ -226,6 +232,18 @@ export function DiscoveryWorkspace({ profile, initial, threads }: { profile: Pro
     return () => window.clearTimeout(timer);
   }, [busy, detail, refreshCart, roomId, running]);
 
+  // Open an empty chat with welcome suggestions once; typed messages are never sent for the owner.
+  const welcomed = useRef(false);
+  useEffect(() => {
+    if (!welcome || welcomed.current || detail?.turns.length) return;
+    const timer = window.setTimeout(() => {
+      if (welcomed.current) return;
+      welcomed.current = true;
+      void send(undefined, { text: welcomeText, selection: { kind: "welcome", ref: "start" } });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  });
+
   async function newChat() {
     try {
       const room = await createThread();
@@ -260,7 +278,7 @@ export function DiscoveryWorkspace({ profile, initial, threads }: { profile: Pro
       const clientId = existing && existing.roomId === id && existing.text === text && existing.revision === revision
         ? existing.clientId : crypto.randomUUID();
       retry.current = { roomId: id, revision, clientId, text };
-      setPending({ id: clientId, user_text: text, assistant_text: null, status: "running", result: null, tool_summary: [] });
+      setPending({ id: clientId, user_text: override?.selection?.kind === "welcome" ? "" : text, assistant_text: null, status: "running", result: null, tool_summary: [] });
 
       const stage = displayedStage.current;
       let decision: { review_id: string; stage_nonce: string } | undefined;
@@ -299,7 +317,7 @@ export function DiscoveryWorkspace({ profile, initial, threads }: { profile: Pro
             setPending((turn) => turn && { ...turn, assistant_text: (turn.assistant_text ?? "") + event.data.delta });
             break;
           case "choices":
-            setPending((turn) => turn && { ...turn, result: { offers: event.data.offers, list: event.data.list, actions: event.data.actions, cart: null, error: null } });
+            setPending((turn) => turn && { ...turn, result: { offers: event.data.offers, list: event.data.list, actions: event.data.actions, reasons: event.data.reasons, cart: null, error: null } });
             break;
           case "cart":
             acceptCart(event.data.cart);

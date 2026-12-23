@@ -22,7 +22,9 @@ function dietLabel(offer: Offer) {
   return offer.best.veg_type === "veg" ? "Vegetarian" : offer.best.veg_type === "egg" ? "Contains egg" : "Non-vegetarian";
 }
 
-function OfferCard({ offer, position, swapping, actions }: { offer: Offer; position: number; swapping: boolean; actions: OfferActions }) {
+type CardReason = NonNullable<ChatResult["reasons"]>[number];
+
+function OfferCard({ offer, position, swapping, actions, reason }: { offer: Offer; position: number; swapping: boolean; actions: OfferActions; reason?: CardReason }) {
   return (
     <article aria-label={`Option ${position}: ${offer.best.name}`} className="flex h-full flex-col rounded-2xl border border-border bg-card p-4">
       <div className="flex items-start gap-3">
@@ -32,6 +34,8 @@ function OfferCard({ offer, position, swapping, actions }: { offer: Offer; posit
           <p className="mt-1 text-sm text-muted-foreground">{offer.restaurant.name}</p>
         </div>
       </div>
+      {reason?.badge && <p className="mt-3 w-fit rounded-full bg-secondary px-2.5 py-0.5 text-xs font-semibold text-primary">{reason.badge}</p>}
+      {reason && <p className="mt-2 text-sm">{reason.text}</p>}
       <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <strong>{rupees.format(offer.best.price)}</strong>
         <span className="text-muted-foreground">{offer.best.eta} min estimated</span>
@@ -53,9 +57,10 @@ function OfferCard({ offer, position, swapping, actions }: { offer: Offer; posit
  * numbers come from the server's list, so scrolling never renumbers options and
  * "add the fifth one" always means the card labelled 5.
  */
-export function OfferCarousel({ offers, list, swapping, latest, actions }: {
-  offers: Offer[]; list: ChatResult["list"]; swapping: boolean; latest: boolean; actions: OfferActions;
+export function OfferCarousel({ offers, list, reasons, swapping, latest, actions }: {
+  offers: Offer[]; list: ChatResult["list"]; reasons?: ChatResult["reasons"]; swapping: boolean; latest: boolean; actions: OfferActions;
 }) {
+  const explained = new Map((reasons ?? []).map((reason) => [reason.dish_id, reason]));
   const scroller = useRef<HTMLUListElement>(null);
   const start = list?.start ?? 1;
   const step = (direction: 1 | -1) => {
@@ -89,7 +94,7 @@ export function OfferCarousel({ offers, list, swapping, latest, actions }: {
         className="flex snap-x snap-mandatory scroll-smooth gap-3 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:thin]">
         {offers.map((offer, index) => (
           <li key={offer.best.dish_id} className="shrink-0 grow-0 basis-[75%] snap-start sm:basis-[calc(50%-0.375rem)] xl:basis-[calc(33.333%-0.5rem)]">
-            <OfferCard offer={offer} position={start + index} swapping={swapping} actions={actions} />
+            <OfferCard offer={offer} position={start + index} swapping={swapping} actions={actions} reason={explained.get(offer.best.dish_id)} />
           </li>
         ))}
         {latest && list?.next_offset != null && (
