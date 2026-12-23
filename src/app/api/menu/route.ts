@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { restrictionSummary } from "../../../ai/language";
+import { mergeRestrictions } from "../../../commerce/policy";
 import { conversationState } from "../../../contracts/chat";
 import { restaurantIdSchema } from "../../../contracts/discovery";
 import { conversations } from "../../../db/schema";
@@ -35,7 +36,8 @@ export async function GET(request: Request) {
       ));
       if (!room) throw new ChatError(404, "NOT_FOUND", "That conversation is unavailable.");
       const state = conversationState.parse(room.state);
-      hard = state.hard;
+      // An unresolved allergy the customer mentioned is left out of browsing too (not stored as a restriction).
+      hard = state.caution ? mergeRestrictions(state.hard, { avoid: state.caution.avoid }) : state.hard;
       prefer = state.soft.spice === "hot" ? { min_spice: 4 } : state.soft.spice === "mild" ? { max_spice: 2 } : undefined;
     }
     const bearer = await issueDiscoveryCredential(context.db, context.ownerId, context.sessionId, input.conversation_id);

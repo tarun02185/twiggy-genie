@@ -118,6 +118,17 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     expect(selected).not.toContain("Review order");
     expect(selected).not.toContain("Chat text may be sent");
 
+    // An ambiguous allergy set aside with Cancel stays visible as a caution, not forgotten.
+    await send("I'm allergic to nuts");
+    await expect(page.getByText("Do you avoid peanuts, tree nuts, or both?").last()).toBeVisible();
+    await send("cancel");
+    const chips = page.getByRole("list", { name: "Active restrictions and preferences" });
+    await expect(chips.getByText(/^Leaving out peanuts and tree nuts/)).toBeVisible();
+    await expect(chips.getByText("· allergy to confirm")).toBeVisible();
+    await send("both");
+    await expect(chips.getByText("No peanuts")).toBeVisible();
+    await expect(chips.getByText(/^Leaving out/)).toHaveCount(0);
+
     // Mobile: the carousel scrolls inside itself, the page never scrolls sideways.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();

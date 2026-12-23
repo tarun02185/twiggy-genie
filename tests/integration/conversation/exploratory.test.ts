@@ -100,7 +100,8 @@ describe.skipIf(!testDatabaseUrl)("P07.5 exploratory journeys across cities, die
 
     const yesNothing = await owner.send("cancel");
     expect(yesNothing.state.pending).toBeNull();
-    expect(yesNothing.last.assistant_text).toMatch(/dropped that request/);
+    expect(yesNothing.last.assistant_text).toMatch(/set that question aside/);
+    expect(yesNothing.state.caution?.avoid).toContain("tree_nut");
     const stray = await owner.send("yes");
     expect(stray.last.assistant_text).toMatch(/nothing waiting/i);
     expect(stray.state.cartVersion).toBe(repeat.state.cartVersion);

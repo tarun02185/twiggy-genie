@@ -1,9 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CommerceError } from "../commerce/error";
 import { genieReviewId, decideReview, readReview } from "../commerce/checkout";
 import { mergeRestrictions, normalizedName } from "../commerce/policy";
-import { baseDishName, compareRanked, diversify, preferenceGap, queryTier, unmetPreferences } from "../commerce/ranking";
+import { baseDishName, unmetPreferences } from "../commerce/ranking";
 import type { ActiveList, ChatAction, ChatInput, ChatResult, ConversationState, ListItem, ToolTrace, ToolUsage } from "../contracts/chat";
 import type { Cart, Dish, Filters, Offer, Preferences, Restaurant } from "../contracts/discovery";
 import { claimTurn, recordControl, recordEdit } from "../db/repositories/conversations";
@@ -30,13 +30,6 @@ export class UncertainEdit extends Error {
   constructor(readonly usage: ToolUsage) { super("The operation outcome must be reconciled."); }
 }
 
-/** Stable operation key for the n-th cart write of a turn. The first write keeps the turn ID. */
-function operationKey(turnId: string, index: number) {
-  if (!index) return turnId;
-  const hex = createHash("sha256").update(turnId + ":" + index).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
 function itemOf(offer: Offer): ListItem {
   return {
     id: offer.best.dish_id, name: offer.best.name.slice(0, 160), restaurant_id: offer.restaurant.restaurant_id,
@@ -46,21 +39,16 @@ function itemOf(offer: Offer): ListItem {
 }
 const referable = (item: ListItem): Referable => ({ id: item.id, name: item.name, price: item.price, spice: item.spice });
 
-/** Re-rank offers gathered from several tool results with the same deterministic engine the server uses. */
-function rankOffers(offers: Offer[], query: string, prefer: Preferences | undefined) {
-  const ranked = offers.map((offer) => {
-    const tier = queryTier(offer, query, false) ?? 3;
-    return { offer, exact: tier === 0, tier, gap: preferenceGap(offer, prefer) };
-  }).sort(compareRanked);
-  return diversify(ranked).map((entry) => entry.offer);
-}
-
 function preferenceFor(soft: ConversationState["soft"]): Preferences | undefined {
   const prefer: Preferences = {};
   if (soft.spice === "hot") prefer.min_spice = 4;
   if (soft.spice === "mild") prefer.max_spice = 2;
   if (soft.cuisine) prefer.cuisine = soft.cuisine;
   return Object.keys(prefer).length ? prefer : undefined;
+}
+
+function cautionWords(avoid: readonly string[]) {
+  return joinWords(avoid.map((allergen) => allergen === "tree_nut" ? "tree nuts" : allergen === "peanut" ? "peanuts" : allergen)).replace(/ and ([^,]*)$/, " or $1");
 }
 
 function spiceWords(prefer: Preferences | undefined) {
@@ -75,10 +63,19 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   const output: ChatResult = { offers: [], cart: null, error: null };
   const usage: ToolUsage = { models: [] };
   const profile = { diet: context.diet, allergens: context.allergens };
+  const notes: string[] = [];
+  let remind = false;
+  let searched = false;
   const end = (assistant: string, actions?: ChatAction[]) => {
     if (actions?.length) output.actions = actions.slice(0, 4);
-    return { result: output, assistant, usage, state };
+    // While an allergy is unresolved, every list carries a reminder of how it is being handled.
+    if (state.caution && (searched || remind) && !/peanuts, tree nuts, or both\?$/.test(assistant)) {
+      notes.push("You mentioned a nut allergy, so I'm leaving out dishes that list " + cautionWords(state.caution.avoid) + " until you tell me which you avoid.");
+    }
+    return { result: output, assistant: [assistant, ...new Set(notes)].join(" "), usage, state };
   };
+  /** Filters for reads. An unresolved allergy is excluded from what is shown, but never stored as a restriction. */
+  const reads = (): Filters => state.caution ? mergeRestrictions(state.hard, { avoid: state.caution.avoid }) : state.hard;
   const pending = state.pending;
   const active = pending && pending.version === state.cartVersion && pending.expiresAt > Date.now() ? pending : null;
   const expiry = () => ({ version: state.cartVersion, expiresAt: Date.now() + 300_000 });
@@ -105,6 +102,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         client = await openDiscoveryClient(configuredMcpEndpoint(), bearer, { traceId: claim.turn.id, signal });
       }
       const started = Date.now();
+      if (name === "search_restaurants" || name === "get_menu") searched = true;
       emit({ name, phase: "start" });
       let code = "UNAVAILABLE";
       try {
@@ -131,7 +129,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     acceptCart(cart);
     return cart;
   }
-  const summary = () => restrictionSummary(profile, state.hard);
+  // Describes what reads actually applied, including an unresolved allergy's exclusions.
+  const summary = () => restrictionSummary(profile, reads());
   function cartLine(cart: Cart) {
     if (!cart.items.length) return "Your cart is empty.";
     const lines = cart.items.map((line) => quantityOf(line.quantity, line.name));
@@ -154,25 +153,31 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
   /** One validated cart write through MCP. Returns the authoritative cart or a pending restaurant switch. */
   async function edit(action: "add" | "set" | "remove" | "swap", dish: string, quantity: number,
-    options: { replacement?: string; lessSpicy?: boolean; replaceCart?: boolean; revisionRef?: string; revision?: Revision } = {}): Promise<Cart | "switch"> {
+    options: { replacement?: string; lessSpicy?: boolean; replaceCart?: boolean; revisionRef?: string; revision?: Revision;
+      extra?: { dishId: string; quantity: number }[] } = {}): Promise<Cart | "switch"> {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) throw new CommerceError("QUANTITY_LIMIT", "Each dish can have between 1 and 50 servings.");
     const operation = { add: "add_to_cart", set: "update_cart_item", remove: "remove_from_cart", swap: "swap_cart_item" } as const;
     const focus = action === "remove" ? null : options.replacement ?? dish;
-    const index = writes++;
-    const request_id = operationKey(claim.turn.id, index);
+    // One cart write per turn, keyed by the turn ID and recorded before it is sent, so an
+    // interrupted turn is always reconciled from that single receipt. Multi-dish changes
+    // travel in the same atomic call.
+    if (writes++) throw new ChatError(409, "CALL_LIMIT", "That needs more than one cart change. Please ask for the next change in another message.");
+    const request_id = claim.turn.id;
     const expected_version = state.cartVersion;
-    if (!index) {
-      await recordEdit(context, claim.turn, { requestId: request_id, expectedVersion: expected_version, focus,
-        hard: state.hard, operation: operation[action], lessSpicy: options.lessSpicy, revision: options.revision });
-    }
+    await recordEdit(context, claim.turn, { requestId: request_id, expectedVersion: expected_version, focus,
+      hard: state.hard, operation: operation[action], lessSpicy: options.lessSpicy, revision: options.revision });
     const args = { request_id, expected_version, dish_id: dish };
+    // Several dishes go in one all-or-nothing add_to_cart call, so one receipt covers the whole change.
+    const extra = options.extra?.length ? options.extra : undefined;
+    const additional_items = extra?.map((line) => ({ dish_id: line.dishId, quantity: line.quantity }));
     try {
-      const cart = action === "add" ? await call("add_to_cart", { ...args, quantity, filters: state.hard, replace_cart: options.replaceCart })
+      const cart = action === "add" ? await call("add_to_cart", { ...args, quantity, filters: state.hard, replace_cart: options.replaceCart, ...(additional_items && { additional_items }) })
         : action === "set" ? await call("update_cart_item", { ...args, quantity, filters: state.hard, revision_ref: options.revisionRef })
         : action === "remove" ? await call("remove_from_cart", args)
         : await call("swap_cart_item", { ...args, replacement_id: options.replacement!, filters: state.hard });
       acceptCart(cart);
       state.focus = focus;
+      state.topic = "cart";
       state.reviewId = null;
       state.pending = null;
       if (action === "swap" || (action === "remove" && state.replace?.dishId === dish)) {
@@ -182,7 +187,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return cart;
     } catch (error) {
       if (error instanceof CommerceError && error.code === "RESTAURANT_SWITCH") {
-        state.pending = { kind: "switch", dishId: dish, quantity, sessionId: sessionKey, ...expiry() };
+        state.pending = { kind: "switch", dishId: dish, quantity, sessionId: sessionKey, ...expiry(), ...(extra && { extra }) };
         return "switch";
       }
       if (!(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);
@@ -201,7 +206,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const fromProfile = context.budget !== null && (state.hard.max_total === undefined || context.budget <= state.hard.max_total);
     const what = attempt.action === "set"
       ? countWord(attempt.quantity).replace(/^./, (c) => c.toUpperCase()) + " × " + attempt.name + " would cost " + rupees(total)
-      : (attempt.action === "add" ? "Adding " + quantityOf(attempt.quantity, attempt.name) : "Swapping in " + attempt.name)
+      : (attempt.action === "add" ? "Adding " + (attempt.extra?.length ? attempt.name : quantityOf(attempt.quantity, attempt.name)) : "Swapping in " + attempt.name)
         + " would bring your cart to " + rupees(total);
     const source = fromProfile ? "your saved profile budget of " + rupees(cap) : "the " + rupees(cap) + " limit you set in this chat";
     let message = what + ", which is " + rupees(over) + " over " + source + ". Nothing changed — " + (cart ? cartLine(cart).replace(/^Your/, "your") : "your cart is as it was.");
@@ -251,9 +256,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       state.list = { ...state.list, items: [...state.list.items, ...items].slice(0, 60), next_offset: meta.next_offset };
     } else {
       if (state.list) state.previousList = state.list;
+      // A new search moves on from replacing a cart dish.
+      if (kind === "recommendations") state.replace = null;
       state.list = { kind, items: items.slice(0, 60), request, next_offset: meta.next_offset, total: meta.total, matching: meta.matching, title: meta.title.slice(0, 200) };
     }
     state.choices = state.list.items.map((item) => item.id);
+    state.topic = kind === "replacements" ? "cart" : "list";
     output.offers = offers.slice(0, 25);
     output.list = {
       kind, start, title: state.list.title, total: state.list.total, matching: state.list.matching, next_offset: meta.next_offset,
@@ -263,9 +271,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   }
 
   async function fetchPage(list: ActiveList, offset: number, size: number) {
-    const filters: Filters = { ...state.hard, ...list.request.extra && mergeRestrictions(state.hard, list.request.extra), query: list.request.query };
+    const filters: Filters = { ...reads(), ...list.request.extra && mergeRestrictions(reads(), list.request.extra), query: list.request.query };
     if (list.kind === "recommendations") {
-      const found = await call("search_restaurants", { filters, prefer: list.request.prefer, limit: size, offset });
+      const found = await call("search_restaurants", { filters, prefer: list.request.prefer, limit: size, offset, ...(list.request.group && { group: list.request.group }) });
       return { offers: found.matches, next_offset: found.next_offset, matching: found.matching, total: undefined };
     }
     if (list.kind === "replacements" && list.request.source) {
@@ -305,10 +313,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (then) {
         const result = then.action === "swap"
           ? await edit("swap", then.dishId, then.quantity, { replacement: then.replacement, revision })
-          : await edit(then.action, then.dishId, then.quantity, { revision });
+          : await edit(then.action, then.dishId, then.quantity, { revision, extra: then.extra });
         if (result === "switch") return end(lead + ". " + then.name + " is from another restaurant, so adding it would replace your current cart. Replace it?");
         const done = then.action === "set" ? "you now have " + quantityOf(then.quantity, then.name)
-          : then.action === "add" ? "I've added " + quantityOf(then.quantity, then.name) : "I've swapped in " + then.name;
+          : then.action === "add" ? "I've added " + (then.extra?.length ? then.name : quantityOf(then.quantity, then.name)) : "I've swapped in " + quantityOf(then.quantity, then.name);
         return end(lead + ", and " + done + ". " + totalLine(result));
       }
       if (!cart.items.length) return end(lead + ".");
@@ -392,24 +400,62 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (change?.kind === "similar" && spice !== undefined) prefer = { min_spice: Math.max(0, spice - 1), max_spice: Math.min(5, spice + 1) };
     if (lessSpicy && spice !== undefined) prefer = { max_spice: Math.max(0, spice - 1) };
     await recordEdit(context, claim.turn, { operation: "find_replacement", source: dishId, lessSpicy, expectedVersion: state.cartVersion });
-    const filters: Filters = { ...state.hard, ...(Object.keys(extra).length ? mergeRestrictions(state.hard, extra) : {}) };
-    const menu = await call("get_menu", { restaurant_id: restaurantId, filters, prefer, limit: pageSize });
+    const filters: Filters = { ...reads(), ...(Object.keys(extra).length ? mergeRestrictions(reads(), extra) : {}) };
+    // include_unavailable lets the reply explain dishes that fit everything except the budget, in the same call.
+    const menu = await call("get_menu", { restaurant_id: restaurantId, filters, prefer, limit: pageSize, include_unavailable: true });
     state.replace = { dishId, name: line.name, quantity: line.quantity, restaurantId };
     const kindWord = lessSpicy ? "milder " : change?.kind === "spicier" ? "spicier " : change?.kind === "cheaper" || quantityGoal ? "cheaper " : change?.kind === "similar" ? "similar " : "other ";
     const spiceNote = lessSpicy && spice !== undefined ? " (it's spice " + spice + "/5)" : change?.kind === "spicier" && spice !== undefined ? " (it's spice " + spice + "/5)" : "";
+    // Candidates blocked only by the order total, priced at the quantity being kept.
+    const cap = cart.limit_inr;
+    const others = cart.total - line.subtotal;
+    const overBudget = cap === null ? [] : (menu.unavailable ?? [])
+      .filter((entry) => entry.code === "BUDGET_EXCEEDED" && entry.dish.dish_id !== dishId
+        && (filters.max_price === undefined || entry.dish.price <= filters.max_price))
+      .map((entry) => ({ dish: entry.dish, total: others + entry.dish.price * line.quantity }))
+      .filter((entry) => entry.total > cap)
+      .sort((a, b) => a.total - b.total || b.dish.rating - a.dish.rating || a.dish.dish_id.localeCompare(b.dish.dish_id));
+    const keep: ChatAction = { kind: "cancel_replace", label: "Keep " + line.name.slice(0, 50) };
+    const elsewhere: ChatAction = { kind: "search_elsewhere", label: "Search other restaurants" };
+    if (!menu.dishes.length && overBudget.length && cap !== null) {
+      const plain = restrictionSummary(profile, { ...state.hard, max_total: undefined, max_price: undefined });
+      const word = overBudget.length === 1 ? "dish" : "dishes";
+      const priced = overBudget.slice(0, 3).map((entry, index) => entry.dish.name + (index ? " to " : " would bring your cart to ") + rupees(entry.total)
+        + " (" + rupees(entry.total - cap) + " over)");
+      let message = menu.restaurant.name + " has " + countWord(overBudget.length) + " " + kindWord + word + " than " + line.name + spiceNote
+        + (plain ? " that " + (overBudget.length === 1 ? "fits " : "fit ") + plain : "") + ", but none fits your " + rupees(cap) + " budget at "
+        + countWord(line.quantity) + (line.quantity === 1 ? " serving" : " servings") + ". Swapping in " + joinWords(priced) + ". Nothing changed — your cart still has "
+        + quantityOf(line.quantity, line.name) + " (" + rupees(cart.total) + ").";
+      const best = overBudget[0];
+      const fromProfile = context.budget !== null && (state.hard.max_total === undefined || context.budget <= state.hard.max_total);
+      if (fromProfile) {
+        message += " " + rupees(cap) + " is your saved profile budget; raise it in your profile to choose one of these, or I can look at other restaurants.";
+        return end(message, [{ kind: "profile", label: "Edit profile budget" }, elsewhere, keep]);
+      }
+      if (context.mode === "web" && (context.budget === null || best.total <= context.budget)) {
+        state.pending = { kind: "revise_limit", id: randomUUID(), amount: best.total, key: "max_total", sessionId: context.sessionId, ...expiry(),
+          then: { action: "swap", dishId, quantity: line.quantity, replacement: best.dish.dish_id, name: best.dish.name.slice(0, 160) } };
+        message += " Raise this order's budget to " + rupees(best.total) + " and swap in " + best.dish.name + "?";
+        return end(message, [{ kind: "approve", label: "Raise to " + rupees(best.total) + " and swap" }, elsewhere, keep]);
+      }
+      message += context.mode === "web" ? " That's above your saved profile budget of " + rupees(context.budget ?? 0) + ", so I can't raise it from the chat." : "";
+      return end(message + " I can look at other restaurants, or you can keep this dish.", [elsewhere, keep]);
+    }
     if (!menu.dishes.length) {
       const why = state.hard.max_total !== undefined || state.hard.max_price !== undefined ? " within your price limit" : "";
       return end(menu.restaurant.name + " has no " + kindWord + "dish than " + line.name + spiceNote + " that fits " + summary() + why
         + ". Nothing changed — your cart still has " + quantityOf(line.quantity, line.name) + ". I can look at other restaurants (that would mean starting a new cart), or you can keep this dish.",
-        [{ kind: "search_elsewhere", label: "Search other restaurants" }, { kind: "cancel_replace", label: "Keep " + line.name.slice(0, 50) }]);
+        [elsewhere, keep]);
     }
     showList("replacements", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })),
       { restaurantId, source: dishId, lessSpicy, prefer, ...(Object.keys(extra).length && { extra }) },
       { next_offset: menu.next_offset, matching: menu.matching, total: menu.total, title: "Replacements for " + line.name + " at " + menu.restaurant.name });
     const count = menu.matching ?? menu.dishes.length;
+    const more = overBudget.length ? " " + countWord(overBudget.length).replace(/^./, (c) => c.toUpperCase()) + " more " + kindWord
+      + (overBudget.length === 1 ? "dish would" : "dishes would") + " need a budget above " + rupees(cap ?? 0) + "." : "";
     return end("Here " + (count === 1 ? "is one " + kindWord + "option" : "are " + count + " " + kindWord + "options") + " for " + quantityOf(line.quantity, line.name) + spiceNote
-      + " from " + menu.restaurant.name + ". Pick one to swap it in — I'll keep the quantity at " + countWord(line.quantity) + ". Your cart won't change until you choose.",
-      [{ kind: "cancel_replace", label: "Keep " + line.name.slice(0, 50) }]);
+      + " from " + menu.restaurant.name + ". Pick one to swap it in — I'll keep the quantity at " + countWord(line.quantity) + ". Your cart won't change until you choose." + more,
+      [keep]);
   }
 
   async function swapTo(source: string, replacement: ListItem | { id: string; name: string; restaurant_id?: string }, note = "") {
@@ -461,11 +507,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const lastRequest = state.list?.kind === "replacements" ? state.list.request : undefined;
     if (lastRequest?.lessSpicy && spice !== undefined) extra.max_spice = Math.max(0, spice - 1);
     const request = { query: name ? baseDishName(name) : undefined, ...(Object.keys(extra).length && { extra }) };
-    let found = await call("search_restaurants", { filters: { ...mergeRestrictions(state.hard, extra), query: request.query }, limit: pageSize });
+    let found = await call("search_restaurants", { filters: { ...mergeRestrictions(reads(), extra), query: request.query }, limit: pageSize });
     let broadened = false;
     if (!found.matches.length && request.query && calls < limit) {
       broadened = true;
-      found = await call("search_restaurants", { filters: mergeRestrictions(state.hard, extra), limit: pageSize });
+      found = await call("search_restaurants", { filters: mergeRestrictions(reads(), extra), limit: pageSize });
     }
     const offers = found.matches.filter((offer) => offer.restaurant.restaurant_id !== cart.restaurant_id);
     state.replace = null;
@@ -474,6 +520,73 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       { next_offset: found.next_offset, matching: found.matching, title: "Other restaurants" });
     return end("These are from other restaurants" + (broadened && name ? " (none had " + baseDishName(name) + ", so I widened the search)" : "")
       + ". Adding one would start a new cart, and I'll ask before replacing what you have.");
+  }
+
+  // ---- Relative refinements ------------------------------------------------------------
+  const changeWord = (change: Refinement) => change.kind === "cheaper" ? "cheaper" : change.kind === "spicier" ? "spicier" : change.kind === "similar" ? "similar" : "milder";
+
+  /** Options like a specific displayed dish, across restaurants. */
+  async function similarTo(anchor: ListItem) {
+    const prefer = { min_spice: Math.max(0, anchor.spice - 1), max_spice: Math.min(5, anchor.spice + 1) };
+    let found = await call("search_restaurants", { filters: { ...reads(), query: baseDishName(anchor.name) }, prefer, limit: pageSize + 1, group: "dish" });
+    let offers = found.matches.filter((offer) => offer.best.dish_id !== anchor.id);
+    let request: ActiveList["request"] = { query: baseDishName(anchor.name), prefer, group: "dish" };
+    if (offers.length < 3 && calls < limit) {
+      found = await call("search_restaurants", { filters: reads(), prefer, limit: pageSize + 1, group: "dish" });
+      offers = found.matches.filter((offer) => offer.best.dish_id !== anchor.id);
+      request = { prefer, group: "dish" };
+    }
+    if (!offers.length) return end("I couldn't find anything similar to " + anchor.name + " that fits " + summary() + ".");
+    showList("recommendations", offers.slice(0, pageSize), request, { next_offset: found.next_offset, matching: found.matching, title: "Options like " + anchor.name });
+    return end("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").");
+  }
+
+  /** Re-run a displayed list relative to one dish, or to the leading suggestions when none is named. */
+  async function refineList(list: ActiveList, change: Refinement, anchor?: ListItem) {
+    if (change.kind === "similar") {
+      if (anchor || list.items.length === 1) return similarTo(anchor ?? list.items[0]);
+      return end("Similar to which one? For example, \"options like the second one\".");
+    }
+    // Without a named dish, "milder" means milder than every leading suggestion (and "spicier" hotter than all of them).
+    const lead = anchor ? [anchor] : list.items.slice(0, 3);
+    const spices = lead.map((item) => item.spice);
+    const range = Math.min(...spices) === Math.max(...spices) ? "spice " + spices[0] + "/5" : "spice " + Math.min(...spices) + "–" + Math.max(...spices) + "/5";
+    const word = changeWord(change);
+    const prefer: Preferences = { ...list.request.prefer };
+    const extra: Filters = { ...list.request.extra };
+    let reference: string;
+    if (change.kind === "less_spicy") {
+      const level = Math.min(...spices);
+      delete prefer.min_spice;
+      prefer.max_spice = Math.max(0, level - 1);
+      state.soft = { ...state.soft, spice: "mild" };
+      reference = anchor ? anchor.name + " (" + range + ")" : "the top suggestions (" + range + ")";
+    } else if (change.kind === "spicier") {
+      const level = Math.max(...spices);
+      delete prefer.max_spice;
+      prefer.min_spice = Math.min(5, level + 1);
+      state.soft = { ...state.soft, spice: "hot" };
+      reference = anchor ? anchor.name + " (" + range + ")" : "the top suggestions (" + range + ")";
+    } else {
+      const price = Math.min(...lead.map((item) => item.price));
+      extra.max_price = Math.max(0, price - 1);
+      reference = anchor ? anchor.name + " (" + rupees(price) + ")" : "the top suggestions (from " + rupees(price) + ")";
+    }
+    const request = { ...list.request, prefer, ...(Object.keys(extra).length && { extra }) };
+    const page = await fetchPage({ ...list, request }, 0, pageSize);
+    const offers = anchor ? page.offers.filter((offer) => offer.best.dish_id !== anchor.id) : page.offers;
+    if (!offers.length) return end("I couldn't find anything " + word + " than " + reference + " that fits " + summary() + ".");
+    showList(list.kind, offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
+    const unmet = offers.filter((offer) => unmetPreferences(offer, prefer).length).length;
+    return end(unmet === offers.length && change.kind !== "cheaper" ? "Nothing " + word + " than " + reference + " fits " + summary() + ", so these are the closest I have."
+      : "Here are " + word + " options than " + reference + " that fit " + summary() + ".");
+  }
+
+  /** A refinement anchored on a displayed dish that is not in the cart. */
+  async function refineAround(anchor: ListItem, change: Refinement) {
+    const list = state.list && state.list.kind !== "replacements" && state.list.items.some((item) => item.id === anchor.id) ? state.list
+      : { kind: "recommendations" as const, items: [anchor], request: { group: "dish" as const }, next_offset: null, title: "Recommendations" };
+    return refineList(list, change, anchor);
   }
 
   // ---- Main turn -----------------------------------------------------------------------
@@ -501,32 +614,60 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       else state.cartVersion++;
       return end("Your order is placed. You can track it from the receipt.");
     }
-    if (pending?.kind === "restriction" && escapeIntent.test(text)) {
-      // Leaving the question stores nothing, so no restriction is weakened.
+    // An unresolved allergy can be answered now or in any later turn.
+    const shortAnswer = (state.caution || pending?.kind === "restriction") && /^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text);
+    if (shortAnswer) text = "avoid " + (/^both/i.test(text) ? "peanuts and tree nuts" : text);
+    if (state.caution && /^(?:neither|none|neither of them|no nut allerg(?:y|ies)|i(?:'m| am) not allergic to (?:any )?nuts)[.!]?$/i.test(text)) {
+      // The customer's own answer to the open question. Nothing stored is weakened.
+      state.caution = null;
       state.pending = null;
-      return end("Okay, I've dropped that request. If you avoid an ingredient, tell me which one and I'll filter for it.");
+      return end("Okay, I won't filter for nuts. Your diet and saved allergies still apply. What would you like to eat?");
     }
-    if (pending?.kind === "restriction") {
-      const allergyQuestion = /avoid/i.test(pending.question);
-      if (allergyQuestion && /^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text)) {
-        text = "avoid " + (/^both/i.test(text) ? "peanuts and tree nuts" : text);
-      } else if (allergyQuestion && !/^(?:avoid|without|allergic to|no) /i.test(text)) return end(pending.question);
+    if (pending?.kind === "restriction" && escapeIntent.test(text)) {
+      // Leaving the question stores nothing, but an allergy that was mentioned is not treated as absent.
+      state.pending = null;
+      if (state.caution) {
+        return end("Okay, I've set that question aside. Because you mentioned a nut allergy, I'll leave out dishes that list " + cautionWords(state.caution.avoid)
+          + " and check with you before adding one. Tell me \"peanuts\", \"tree nuts\" or \"both\" whenever you're ready — your saved profile is unchanged.");
+      }
+      return end("Okay, I've dropped that question and haven't added a restriction for it. If you avoid an ingredient, tell me which one and I'll filter for it.");
+    }
+    if (pending?.kind === "restriction" && !/^(?:avoid|without|allergic to|no) /i.test(text)) {
+      if (state.caution) {
+        // A topic change keeps the safety context: continue with the allergen excluded from reads and writes gated.
+        state.pending = null;
+        remind = true;
+      } else if (/avoid/i.test(pending.question)) return end(pending.question);
     }
 
     // Explicit price-limit revisions come before search parsing so "budget to 600" is never read as a new search cap.
     // Button actions carry a display label; only the structured selection is interpreted.
     const fromButton = selection?.kind === "action" || selection?.kind === "replace" || selection?.kind === "more";
     const revisionIntent = fromButton ? null : budgetIntent(text);
-    if (revisionIntent && pending?.kind !== "restriction") return await handleBudget(revisionIntent);
+    if (revisionIntent && state.pending?.kind !== "restriction") return await handleBudget(revisionIntent);
 
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
       state.pending = { kind: "restriction", question: parsed.clarify, ...expiry() };
+      if (/peanuts, tree nuts/i.test(parsed.clarify)) {
+        // Remember the allergy itself until it is resolved, whatever happens to the question.
+        const known = new Set([...profile.allergens, ...(state.hard.avoid ?? [])]);
+        const avoid = (["peanut", "tree_nut"] as const).filter((allergen) => !known.has(allergen));
+        state.caution = avoid.length ? { avoid: [...avoid], question: parsed.clarify } : null;
+      }
       return end(parsed.clarify);
     }
-    if (pending?.kind === "restriction" && (/peanuts, tree nuts/i.test(pending.question)
-      ? !parsed.hard.avoid?.some(a => a === "peanut" || a === "tree_nut") : !Object.keys(parsed.hard).length)) return end(pending.question);
+    if (state.pending?.kind === "restriction" && (/peanuts, tree nuts/i.test(state.pending.question)
+      ? !parsed.hard.avoid?.some(a => a === "peanut" || a === "tree_nut") : !Object.keys(parsed.hard).length)) return end(state.pending.question);
+    if (state.caution && parsed.hard.avoid?.some((allergen) => allergen === "peanut" || allergen === "tree_nut")) {
+      state.caution = null;
+      if (shortAnswer && state.pending?.kind !== "restriction") {
+        state.hard = mergeRestrictions(state.hard, parsed.hard);
+        return end("Got it, I'll leave out dishes with " + joinWords((parsed.hard.avoid ?? []).map((allergen) => allergen === "tree_nut" ? "tree nuts" : allergen === "peanut" ? "peanuts" : allergen))
+          + " in this conversation. Your saved profile is unchanged. What would you like to eat?");
+      }
+    }
     const hot = parsed.hard.min_spice === 4 && /\bspicy\b/i.test(text);
     if (hot) delete parsed.hard.min_spice;
     if (parsed.hard.max_total !== undefined && state.hard.max_total !== undefined && parsed.hard.max_total > state.hard.max_total) {
@@ -537,22 +678,24 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     if (parsed.hard.max_total !== undefined && (state.hard.max_total === undefined || parsed.hard.max_total < state.hard.max_total)) state.budgetOrigin = "message";
     state.hard = mergeRestrictions(state.hard, parsed.hard);
-    if (pending?.kind === "restriction") { state.pending = null; return end("Got it, I'll keep those restrictions. What would you like to eat?"); }
+    if (state.pending?.kind === "restriction") { state.pending = null; return end("Got it, I'll keep those restrictions for this conversation. What would you like to eat?"); }
 
     if (yes || no) {
       state.pending = null;
       if (no) {
         if (active?.kind === "revise_limit") {
           const cart = await liveCart().catch(() => null);
+          if (active.then?.action === "swap" && state.replace?.dishId === active.then.dishId) state.replace = null;
           return end("Okay, I kept your limit of " + rupees(state.hard.max_total ?? active.amount ?? 0) + ". " + (cart ? cartLine(cart) : "Your cart is unchanged."));
         }
         if (state.replace) { const name = state.replace.name; state.replace = null; return end("Okay, I'll keep " + name + " in your cart."); }
         return end("Okay, I left your cart as it was.");
       }
       if (active?.kind === "switch" && active.sessionId === sessionKey) {
-        const result = await edit("add", active.dishId, active.quantity, { replaceCart: true });
+        const result = await edit("add", active.dishId, active.quantity, { replaceCart: true, extra: active.extra });
         if (result === "switch") return end("Replace all dishes in your current cart with the selected dish?");
-        return end("I replaced your cart with " + quantityOf(active.quantity, nameOf(active.dishId, result)) + ". " + totalLine(result));
+        const added = [{ dishId: active.dishId, quantity: active.quantity }, ...(active.extra ?? [])].map((line) => quantityOf(line.quantity, nameOf(line.dishId, result)));
+        return end("I replaced your cart with " + joinWords(added) + ". " + totalLine(result));
       }
       if (active?.kind === "revise_limit" && context.mode === "web" && active.sessionId === context.sessionId) {
         return await applyRevision({ [active.key ?? "max_total"]: active.amount }, active.then);
@@ -591,7 +734,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (then?.action === "add" && cart.restaurant_id) {
         state.pending = null;
         const room = cart.limit_inr !== null ? Math.max(0, cart.limit_inr - cart.total) : undefined;
-        const menu = await call("get_menu", { restaurant_id: cart.restaurant_id, filters: { ...state.hard, ...(room !== undefined && { max_price: Math.floor(room / then.quantity) }) }, limit: pageSize });
+        const menu = await call("get_menu", { restaurant_id: cart.restaurant_id, filters: { ...reads(), ...(room !== undefined && { max_price: Math.floor(room / then.quantity) }) }, limit: pageSize });
         if (!menu.dishes.length) return end("Nothing else at " + menu.restaurant.name + " fits in the " + rupees(room ?? 0) + " left in your budget. " + cartLine(cart));
         showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId: cart.restaurant_id, ...(room !== undefined && { extra: { max_price: Math.floor(room / then.quantity) } }) },
           { next_offset: menu.next_offset, matching: menu.matching, total: menu.total, title: "Dishes that fit your remaining budget at " + menu.restaurant.name });
@@ -611,7 +754,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const restaurants = [...new Set(visible.map((item) => item.restaurant_id))];
       const restaurantId = /^R\d{3}$/.test(ref ?? "") ? ref : fromRef?.restaurant_id ?? named?.restaurant_id ?? (restaurants.length === 1 ? restaurants[0] : undefined);
       if (!restaurantId) return end("Which restaurant's menu should I open? Use View menu on one of the options, or tell me the restaurant name.");
-      const menu = await call("get_menu", { restaurant_id: restaurantId, filters: state.hard, prefer: preferenceFor(state.soft), limit: pageSize });
+      const menu = await call("get_menu", { restaurant_id: restaurantId, filters: reads(), prefer: preferenceFor(state.soft), limit: pageSize });
       const matching = menu.matching ?? menu.dishes.length;
       if (!menu.restaurant.is_open) return end(menu.restaurant.name + " is closed right now, so it can't take orders.");
       if (!matching) {
@@ -695,50 +838,43 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (selection?.kind === "choice" && !command) return end("Which of the current options would you like?");
 
     // Relative refinements: "something less spicy", "show cheaper ones", "options like the third one".
+    // The anchor is, in order: a dish the customer names or points at; the active replacement
+    // target; whatever they touched last (the displayed list, or the cart line in focus); the
+    // only cart line. The first recommendation is never assumed when something closer applies.
     if (change && (!command || command.action === "replace")) {
-      const anchorFromList = mentionedPositions(text).length ? resolveIn(text, visible.map(referable)) : null;
       const cart = await liveCart();
-      if (change.kind === "similar" && anchorFromList?.kind === "found") {
-        const anchor = visible.find((item) => item.id === anchorFromList.ids[0])!;
-        if (cart.items.some((line) => line.dish_id === anchor.id) && /\b(?:replace|swap|instead)\b/i.test(text)) return await startReplacement(anchor.id, change);
-        const prefer = { min_spice: Math.max(0, anchor.spice - 1), max_spice: Math.min(5, anchor.spice + 1) };
-        let found = await call("search_restaurants", { filters: { ...state.hard, query: baseDishName(anchor.name) }, prefer, limit: pageSize + 1 });
-        let offers = found.matches.filter((offer) => offer.best.dish_id !== anchor.id);
-        let request: ActiveList["request"] = { query: baseDishName(anchor.name), prefer };
-        if (offers.length < 3 && calls < limit) {
-          found = await call("search_restaurants", { filters: state.hard, prefer, limit: pageSize + 1 });
-          offers = found.matches.filter((offer) => offer.best.dish_id !== anchor.id);
-          request = { prefer };
+      const inCart = (id: string | null | undefined): id is string => Boolean(id && cart.items.some((line) => line.dish_id === id));
+      let anchorId: string | undefined;
+      if (mentionedPositions(text).length) {
+        const found = resolveIn(text, visible.map(referable));
+        if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one do you mean?");
+        if (found.kind === "found" && found.ids.length === 1) anchorId = found.ids[0];
+      } else {
+        const phrase = /\b(?:than|like|to|for|instead of)\s+(.+?)[.?!]*$/i.exec(text)?.[1]?.replace(/^(?:the|my|our) /i, "");
+        if (phrase && !isPronoun(phrase) && !/^(?:it|this|that|these|those|them|ones?|options?|dishes|me|us|now|today|tonight|dinner|lunch)$/i.test(phrase)) {
+          const lines = cart.items.map((line) => ({ id: line.dish_id, name: line.name, price: line.unit_price }));
+          for (const pool of [lines, visible.map(referable)]) {
+            const found = resolveIn(phrase, pool);
+            if (found.kind === "found" && found.ids.length === 1) { anchorId = found.ids[0]; break; }
+          }
         }
-        if (!offers.length) return end("I couldn't find anything similar to " + anchor.name + " that fits " + summary() + ".");
-        showList("recommendations", offers.slice(0, pageSize), request, { next_offset: found.next_offset, matching: found.matching, title: "Options like " + anchor.name });
-        return end("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").");
       }
-      const target = state.replace && cart.items.some((line) => line.dish_id === state.replace!.dishId) ? state.replace.dishId
-        : command?.action === "replace" ? (await cartTarget(command.ref)).id
-          : state.focus && cart.items.some((line) => line.dish_id === state.focus) ? state.focus
-            : cart.items.length === 1 ? cart.items[0].dish_id : undefined;
-      if (target) return await startReplacement(target, change);
+      const anchor = anchorId ? visible.find((item) => item.id === anchorId) : undefined;
+      if (inCart(anchorId) && (change.kind !== "similar" || /\b(?:replace|swap|instead)\b/i.test(text) || !anchor)) return await startReplacement(anchorId, change);
+      if (anchor) return await refineAround(anchor, change);
+      if (state.replace && inCart(state.replace.dishId)) return await startReplacement(state.replace.dishId, change);
+      if (command?.action === "replace") {
+        const target = await cartTarget(command.ref);
+        if (target.id) return await startReplacement(target.id, change);
+        return end(target.reason === "empty" ? "Your cart is empty, so there's nothing to replace. What would you like?" : whichCart(cart, "replace"));
+      }
+      const list = state.list && state.list.items.length && state.list.kind !== "replacements" ? state.list : null;
+      const cartAnchor = inCart(state.focus) ? state.focus : cart.items.length === 1 ? cart.items[0].dish_id : undefined;
+      if (list && state.topic === "list") return await refineList(list, change);
+      if (cartAnchor) return await startReplacement(cartAnchor, change);
       if (cart.items.length > 1) return end(whichCart(cart, change.kind === "less_spicy" ? "find a milder alternative for" : "find an alternative for"));
-      const list = state.list;
-      if (list && list.items.length && list.kind !== "replacements") {
-        // Relative to the top suggestion the customer is reacting to.
-        const anchor = list.items[0];
-        const prices = list.items.slice(0, 3).map((item) => item.price);
-        const prefer: Preferences = { ...list.request.prefer };
-        const extra: Filters = { ...list.request.extra };
-        if (change.kind === "less_spicy") { delete prefer.min_spice; prefer.max_spice = Math.max(0, anchor.spice - 1); state.soft = { ...state.soft, spice: "mild" }; }
-        if (change.kind === "spicier") { delete prefer.max_spice; prefer.min_spice = Math.min(5, anchor.spice + 1); state.soft = { ...state.soft, spice: "hot" }; }
-        if (change.kind === "cheaper") extra.max_price = Math.max(0, Math.min(...prices) - 1);
-        const request = { ...list.request, prefer, ...(Object.keys(extra).length && { extra }) };
-        const page = await fetchPage({ ...list, request }, 0, pageSize);
-        if (!page.offers.length) return end("I couldn't find anything " + (change.kind === "cheaper" ? "cheaper" : change.kind === "spicier" ? "spicier" : "milder") + " that fits " + summary() + ".");
-        showList(list.kind, page.offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
-        const unmet = page.offers.filter((offer) => unmetPreferences(offer, prefer).length).length;
-        const word = change.kind === "cheaper" ? "cheaper" : change.kind === "spicier" ? "spicier" : "milder";
-        return end(unmet === page.offers.length ? "Nothing " + word + " fits " + summary() + ", so these are the closest I have." : "Here are " + word + " options that fit " + summary() + ".");
-      }
-      if (!list && change.kind !== "less_spicy" && change.kind !== "spicier") return end("What kind of dish should I look for?");
+      if (list) return await refineList(list, change);
+      if (change.kind !== "less_spicy" && change.kind !== "spicier") return end("What kind of dish should I look for?");
       // Nothing on screen to compare against: search with the taste preference itself.
       preferenceOnly = true;
     }
@@ -759,19 +895,22 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           return await swapTo(state.replace!.dishId, visible.find((item) => item.id === found.ids[0])!);
         }
         if (found.kind === "found") {
-          const picks = found.ids.map((id) => visible.find((item) => item.id === id)!).slice(0, 3);
-          let cart: Cart | undefined;
-          for (const pick of picks) {
-            const result = await runEdit("add", pick.id, command.quantity, { action: "add", dishId: pick.id, quantity: command.quantity, name: pick.name });
-            if (result === "switch") {
-              return end(pick.name + " is from " + pick.restaurant + ", a different restaurant. Replace your current cart with it?",
-                [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
-            }
-            if (!("version" in result)) return result;
-            cart = result;
+          const picks = found.ids.map((id) => visible.find((item) => item.id === id)!).slice(0, 5);
+          if (new Set(picks.map((pick) => pick.restaurant_id)).size > 1) {
+            return end(joinWords(picks.map((pick) => pick.name + " (" + pick.restaurant + ")")) + " are from different restaurants, and a cart holds dishes from one restaurant. Which one would you like?");
           }
+          // One atomic MCP write for every pick: all are validated against the projected basket, or nothing changes.
+          const extra = picks.slice(1).map((pick) => ({ dishId: pick.id, quantity: command!.quantity }));
           const names = picks.map((pick) => quantityOf(command!.quantity, pick.name));
-          return end("I've added " + joinWords(names) + (picks.length === 1 ? " from " + picks[0].restaurant : "") + ". " + totalLine(cart!));
+          const result = await runEdit("add", picks[0].id, command.quantity,
+            { action: "add", dishId: picks[0].id, quantity: command.quantity, name: (picks.length > 1 ? joinWords(names) : picks[0].name).slice(0, 160), ...(extra.length && { extra }) },
+            { extra });
+          if (result === "switch") {
+            return end(joinWords(picks.map((pick) => pick.name)) + (picks.length === 1 ? " is" : " are") + " from " + picks[0].restaurant + ", a different restaurant. Replace your current cart with " + (picks.length === 1 ? "it" : "them") + "?",
+              [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
+          }
+          if (!("version" in result)) return result;
+          return end("I've added " + joinWords(names) + " from " + picks[0].restaurant + ". " + totalLine(result));
         }
         if (found.kind === "ambiguous") {
           const options = found.ids.map((id) => visible.find((item) => item.id === id)!).filter(Boolean);
@@ -787,7 +926,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         }
         if (verb !== "select" && !/\b(?:and|or|if|unless)\b/i.test(named) && !/^D\d+$/i.test(named) && named.length <= 100) {
           // A named dish that isn't on screen: search for it by name, add only on a unique eligible match.
-          const result = await call("search_restaurants", { filters: { ...state.hard, query: named }, limit: 5 });
+          const result = await call("search_restaurants", { filters: { ...reads(), query: named }, limit: 5 });
           const matches = result.matches.filter((offer) => namedMatch(offer.best.name, named));
           if (matches.length === 1) {
             const pick = itemOf(matches[0]);
@@ -850,7 +989,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         }
         if (!output.cart?.restaurant_id) return end(whichCart(cart, "swap"));
         await recordEdit(context, claim.turn, { operation: "find_replacement", source: line.dish_id, lessSpicy: false, expectedVersion: state.cartVersion });
-        const menu = await call("get_menu", { restaurant_id: output.cart.restaurant_id, filters: { ...state.hard, query: query || undefined }, limit: pageSize });
+        const menu = await call("get_menu", { restaurant_id: output.cart.restaurant_id, filters: { ...reads(), query: query || undefined }, limit: pageSize });
         if (!menu.dishes.length) {
           return end(menu.restaurant.name + " doesn't have " + (query || "a replacement") + " that fits " + summary() + ". Nothing changed — your cart still has " + quantityOf(line.quantity, line.name) + ".",
             [{ kind: "search_elsewhere", label: "Search other restaurants" }]);
@@ -930,12 +1069,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const query = foodTerms(food ? food.query : plan.query) ?? guessed;
     const dishWords = food?.dish ? foodTerms(food.dish) : undefined;
     const prefer = preferenceFor(state.soft);
-    const filters: Filters = { ...state.hard, query };
-    const result = await call("search_restaurants", { filters, prefer, limit: pageSize });
+    const filters: Filters = { ...reads(), query };
+    // Dish-level discovery across the catalogue unless the customer asks for restaurants.
+    const group = /\b(?:restaurants?|places?|eater(?:y|ies)|outlets?|joints?)\b/i.test(text) ? "restaurant" as const : "dish" as const;
+    const result = await call("search_restaurants", { filters, prefer, limit: pageSize, group });
     const scoped = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
       && (!dishWords || namedMatch(o.best.name, dishWords)));
-    // Prefer dishes named after the food; keep restaurant or cuisine matches only when none are.
-    const byName = query && !food?.restaurant ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
+    // Restaurant results: prefer dishes named after the food. Dish results already put name matches first.
+    const byName = query && !food?.restaurant && group === "restaurant" ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
     const eligible = byName.length ? byName : scoped;
     if (!eligible.length && guessed) {
       if (calls < limit) await liveCart();
@@ -945,7 +1086,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       // Find the limiting flexible constraint (never diet or allergens) with one extra read.
       const relaxable = (["max_total", "max_eta", "max_price"] as const).filter((key) => state.hard[key] !== undefined);
       if (relaxable.length && calls + 1 < limit) {
-        const loose: Filters = { ...state.hard, query };
+        const loose: Filters = { ...reads(), query };
         for (const key of relaxable) delete loose[key];
         const wider = await call("search_restaurants", { filters: loose, prefer, limit: 3 });
         const near = wider.matches.filter(o => !dishWords || namedMatch(o.best.name, dishWords));
@@ -965,24 +1106,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end(query ? "I couldn't find " + query + " that fits " + summary() + ". What else would you like to try?"
         : "Nothing fits " + summary() + " right now. Which preference would you like to change?");
     }
-    // search_restaurants returns one dish per restaurant. When a dish search reaches only a few
-    // restaurants, add their other matching dishes so the customer sees real variety.
-    let shownOffers = eligible;
-    let nextOffset = result.next_offset;
-    let matchingCount = result.matching;
-    if (query && !food?.order && eligible.length < 4 && result.next_offset === null && calls + 3 <= limit) {
-      const extra: Offer[] = [];
-      for (const restaurant of eligible.slice(0, 2).map((offer) => offer.restaurant)) {
-        const menu = await call("get_menu", { restaurant_id: restaurant.restaurant_id, filters, prefer, limit: 8 });
-        const words = dishWords ?? (byName.length ? query : undefined);
-        extra.push(...menu.dishes.filter((dish) => !words || namedMatch(dish.name, words)).map((best) => ({ best, restaurant: menu.restaurant })));
-      }
-      const unique = new Map([...eligible, ...extra].map((offer) => [offer.best.dish_id, offer]));
-      shownOffers = rankOffers([...unique.values()], normalizedName(query), prefer).slice(0, pageSize);
-      nextOffset = null;
-      matchingCount = unique.size;
-    }
-    showList("recommendations", shownOffers, { query, prefer }, { next_offset: nextOffset, matching: matchingCount, title: query ? "Options for " + query : "Recommendations" });
+    const shownOffers = eligible;
+    const nextOffset = scoped.length === result.matches.length ? result.next_offset : null;
+    const matchingCount = scoped.length === result.matches.length ? result.matching : eligible.length;
+    showList("recommendations", shownOffers, { query, prefer, group }, { next_offset: nextOffset, matching: matchingCount, title: query ? "Options for " + query : "Recommendations" });
     if (needsClarification) return end("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?");
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end("Which dish or cuisine would you like?");
@@ -1011,6 +1138,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);
+    if (error instanceof CommerceError && error.code === "CLARIFICATION_REQUIRED" && state.caution) {
+      // A write or review touched a dish that declares the unresolved allergen: ask before anything changes.
+      state.pending = { kind: "restriction", question: state.caution.question, ...expiry() };
+    }
     const known = error instanceof ChatError || error instanceof CommerceError;
     const code = known ? error.code : signal.aborted ? "TURN_INTERRUPTED" : "MCP_UNAVAILABLE";
     const message = known ? customerMessage(error, output.cart) : "The request was interrupted. Check your cart before continuing.";

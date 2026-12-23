@@ -92,7 +92,10 @@ export const compareIntent = /^(?:please )?(?:compare|difference between|what(?:
 const descriptive = new Set(["something", "anything", "dish", "dishes", "food", "meal", "item", "comforting", "comfort", "tasty", "nice",
   "good", "great", "delicious", "yummy", "hearty", "filling", "quick", "light", "heavy", "spicy", "mild", "hot", "healthy", "fresh",
   "craving", "crave", "some", "a", "an", "the", "with", "of", "for", "me", "please", "really", "very", "kind", "type", "style", "lovely",
-  "proper", "simple", "warm", "fancy", "cheap", "cheaper", "affordable", "best", "top", "popular", "option", "options"]);
+  "proper", "simple", "warm", "fancy", "cheap", "cheaper", "affordable", "best", "top", "popular", "option", "options",
+  // Restaurant-level phrasing: "restaurants serving dosa" searches for dosa.
+  "restaurant", "restaurants", "place", "places", "outlet", "outlets", "eatery", "eateries", "joint", "joints", "serving", "serve", "serves",
+  "selling", "sell", "sells", "offering", "offer", "offers", "that", "which", "where", "near", "nearby", "having", "has", "have"]);
 
 /** Keep the food words of a model-proposed query: "paneer comforting dish" → "paneer". */
 export function foodTerms(query: string | undefined) {

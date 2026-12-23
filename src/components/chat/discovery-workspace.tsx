@@ -102,6 +102,9 @@ function ConstraintChips({ profile, detail }: { profile: Profile; detail: Conver
   if (hard.max_price !== undefined) chips.push({ label: "Up to " + rupees.format(hard.max_price) + " a dish", origin: "this chat" });
   if (hard.max_eta !== undefined) chips.push({ label: "Within " + hard.max_eta + " min", origin: "this chat" });
   if (detail?.state.soft.spice) chips.push({ label: detail.state.soft.spice === "hot" ? "Prefers spicy" : "Prefers mild", origin: "preference" });
+  // An allergy mentioned but not yet confirmed: shown so the customer can see it is being handled.
+  const caution = detail?.state.caution;
+  if (caution) chips.push({ label: "Leaving out " + caution.avoid.map((allergen) => allergenNames[allergen]).join(" and "), origin: "allergy to confirm" });
   if (!chips.length) return null;
   return (
     <ul aria-label="Active restrictions and preferences" className="mt-3 flex flex-wrap gap-2">
