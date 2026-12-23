@@ -232,7 +232,7 @@ These are the browser-facing REST and streaming contracts. All paths below start
 
 | ID | Method and route | Input → output and guard |
 |---|---|---|
-| A01 | POST `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api/auth/sign-out`, GET `/api/auth/get-session` | Signup {name,email,password}, signin {email,password}, signout empty. Use Better Auth client, session cookie and minimal session user. Disable automatic signin on signup for the specified login journey. |
+| A01 | POST `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api/auth/sign-out`, GET `/api/auth/get-session` | Signup {name,email,password}, signin {email,password}, signout empty. Use native Better Auth automatic signin on registration. Forward the HttpOnly session cookie and return only the minimal user in mutation JSON. The browser checks the session before onboarding. A duplicate signup issues no session and returns a generic error. |
 | A02 | GET, PUT `/api/profile` | Session. GET returns own Profile or onboarding-required. PUT {city,address,diet,allergens,budget?,lat?,lng?,revision?} → Profile including revision. Full replacement, null budget clears. |
 | A03 | GET, POST `/api/tokens`, DELETE `/api/tokens/:id` | Session. List personal {id,label,expires_at,revoked} only. POST {label} → {id,token,expires_at} once. DELETE → {revoked:true}. |
 | A04 | POST `/api/eval/token` | Exact public [contract](TRD.md#a04--official-evaluation-endpoint). No user selection. |

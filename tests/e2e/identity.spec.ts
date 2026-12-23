@@ -20,6 +20,11 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
 
   const email = `browser-${randomUUID()}@example.com`;
   const password = randomUUID();
+  const credentialPosts: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path.startsWith("/api/auth/")) credentialPosts.push(path);
+  });
   await page.goto("/");
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole("link", { name: "Sign up" }).click();
@@ -27,11 +32,11 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign up", exact: true }).click();
-  await expect(page).toHaveURL(/\/login$/);
-
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Log in", exact: true }).click();
+  await expect(page).toHaveURL(/\/onboarding$/);
+  expect(credentialPosts).toEqual(["/api/auth/sign-up/email"]);
+  await page.reload();
+  await expect(page.getByLabel("City", { exact: true })).toBeVisible();
+  await page.goto("/");
   await expect(page).toHaveURL(/\/onboarding$/);
 
   await page.getByLabel("City", { exact: true }).selectOption("Pune");
@@ -41,6 +46,8 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await page.getByLabel("Peanuts", { exact: true }).check();
   await page.getByLabel("Default budget").fill("0");
   await page.getByRole("button", { name: "Save profile" }).click();
+  await expect(page).toHaveURL(/\/genie$/);
+  await page.goto("/onboarding");
   await expect(page).toHaveURL(/\/genie$/);
 
   await page.getByRole("link", { name: "Profile" }).click();
@@ -56,6 +63,42 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await expect(page).toHaveURL(/\/login$/);
   await page.goto("/profile");
   await expect(page).toHaveURL(/\/login\?next=%2Fprofile$/);
+  await page.goto("/login");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Log in", exact: true }).click();
+  await expect(page).toHaveURL(/\/genie$/);
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/genie$/);
+});
+
+test("registration recovers when the new browser session is missing", async ({ page, context }) => {
+  test.skip(!testDatabaseUrl, "Set TEST_DATABASE_URL to the isolated test database.");
+  const email = `recover-${randomUUID()}@example.com`;
+  const password = randomUUID();
+  let submissions = 0;
+  await page.route("**/api/auth/sign-up/email", async (route) => {
+    submissions++;
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    const headers = response.headers();
+    delete headers["set-cookie"];
+    await context.clearCookies();
+    await route.fulfill({ status: response.status(), headers, body: await response.body() });
+  });
+  await page.goto("/signup?next=%2Forders");
+  await page.getByLabel("Name", { exact: true }).fill("Recovery Diner");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign up", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "confirm your session" })).toBeVisible();
+  await page.getByRole("link", { name: "Continue" }).click();
+  await expect(page).toHaveURL(/\/login\?next=%2Forders$/);
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Log in", exact: true }).click();
+  await expect(page).toHaveURL(/\/onboarding\?next=%2Forders$/);
+  expect(submissions).toBe(1);
 });
 
 test("an existing login resumes the requested review after profile setup", async ({ page, request, baseURL }) => {

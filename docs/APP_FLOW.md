@@ -10,8 +10,8 @@ A route identifies a resource. A temporary drawer, cart, clarification or checko
 | Route | Audience and purpose | Entry, next destination and back behaviour |
 |---|---|---|
 | `/` | All, redirect only | No session → /login. Incomplete → /onboarding. Complete → /genie. |
-| `/signup`, `/login` | Guests, email and password | Switch with a link. Signup succeeds → login. Already signed in → protected destination. |
-| `/onboarding` | Signed in, incomplete profile | Complete required fields → /genie or validated pending review. A complete profile redirects to /profile when editing. |
+| `/signup`, `/login` | Guests, email and password | Signup creates a session and opens onboarding. Login or an existing session opens onboarding for an incomplete profile, otherwise the validated destination or /genie. |
+| `/onboarding` | Signed in, incomplete profile | Saving the profile resumes the validated destination or opens /genie. A completed profile goes there immediately. Edit preferences at /profile. |
 | `/genie` | Signed in, complete | Open most recently updated owned thread, or show empty welcome. Create on first message or New chat then replace URL with /genie/:id. |
 | `/genie/:id` | Owner, live chat and cart | Reload A05 and A07. Back closes overlay first, then returns to previous app route. |
 | `/orders` | Signed in, history | Open owned receipt. Empty action returns to /genie. |
@@ -24,10 +24,13 @@ Protect routes on the server as well as in navigation. For protected deep links,
 ```mermaid
 flowchart TD
     Entry[Open site or protected link] --> Auth{Signed in?}
-    Auth -->|No| Login[Sign up or log in]
+    Auth -->|New guest| Signup[Sign up]
+    Signup --> Session[Automatic sign-in]
+    Session --> Setup[Onboarding]
+    Auth -->|Returning guest| Login[Log in]
     Login --> Profile{Profile complete?}
     Auth -->|Yes| Profile
-    Profile -->|No| Setup[Onboarding]
+    Profile -->|No| Setup
     Setup --> Dest{Pending review link?}
     Profile -->|Yes| Dest
     Dest -->|Yes| Review[External approval]
@@ -42,7 +45,7 @@ Desktop rail offers New chat, recent threads, Orders, Profile and Sign out. Mobi
 
 **US01 · C01, C09 · A01–03**
 
-1. Signup collects name, email and password. Trim name and email, validate email and an 8–128 character password, never trim the password. Show/hide toggles visibility only. Disable submit while invalid or pending. On failure keep nonsensitive input and place focus on the first error. On success clear password and go to login.
+1. Signup collects name, email and password. Trim name and email, validate email and an 8–128 character password, never trim the password. Show/hide toggles visibility only. Disable submit while invalid or pending. On failure keep nonsensitive input and place focus on the first error. On success clear the password, verify the session belongs to the registered user, then open onboarding with the validated return path. If the response or session is unavailable, offer a session recheck through the protected onboarding route and login recovery. Never repeat registration or resend the password automatically.
 2. Login validates email/password via A01. Use a generic credential failure. A successful authenticated session routes through the profile check. Logout clears session, active streams, client caches and local private state, then replaces history with login. Server routes still recheck identity on browser Back.
 3. Onboarding selects one of six cities, street address, one diet, declared allergens or explicit none, optional budget and optional coordinate pair. Show estimate disclosure if blank. Use the [storage validation](BACKEND_SCHEMA.md#identity). Save A02 only when complete. Do not request mobile OTP. Failed save stays on the form.
 4. On Profile, dirty fields enable Save changes. Reset restores the last saved copy. A stale revision offers Reload. A successful edit invalidates pending reviews and refetches cart before further action. Explain blocked lines. A chat message alone cannot remove a saved allergy.

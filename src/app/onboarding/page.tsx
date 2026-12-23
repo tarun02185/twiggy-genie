@@ -13,7 +13,7 @@ export default async function OnboardingPage({ searchParams }: {
   const next = safeAccountReturn((await searchParams).next);
   const account = await readBrowserAccount();
   if (!account) redirect(accountEntry("/login", next));
-  if (account.profile) redirect(next ?? "/profile");
+  if (account.profile) redirect(next ?? "/genie");
 
   return (
     <AccountFrame title="Set up your profile" wide>

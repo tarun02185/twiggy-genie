@@ -22,7 +22,7 @@ function createAuth(db: Database, origin: string, secret: string) {
     secret,
     database: drizzleAdapter(db, { provider: "pg", schema, transaction: true }),
     trustedOrigins: [origin],
-    emailAndPassword: { enabled: true, autoSignIn: false, minPasswordLength: 8, maxPasswordLength: 128 },
+    emailAndPassword: { enabled: true, autoSignIn: true, minPasswordLength: 8, maxPasswordLength: 128 },
     session: {
       expiresIn: 7 * 24 * 60 * 60,
       disableSessionRefresh: true,

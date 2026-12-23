@@ -71,6 +71,8 @@ For media, the supplied records have no photos. Use a small local set of origina
 
 ### Account entry and onboarding · F01
 
+After a successful signup, show the profile form directly. Keep the submit button pending until the session check finishes. If that check fails, clear the password and show one Continue action that checks the protected route again and leads to login when needed. A refresh during setup restores the signed-in onboarding page. Completing setup opens the validated destination or Genie.
+
 Centre a 420 px form on warm canvas. Use wordmark, page title, short action-specific hint, fields, primary action and the alternate auth link. Onboarding expands to 640 px. Group delivery information, diet, allergens and optional budget in that order. Label coordinates as optional, with “Without coordinates, ETA uses a city estimate”. Keep Save visible after the last field. On Profile, reuse this form and add a separate connected assistants section below.
 
 ### Genie workspace · F02–F05

@@ -79,7 +79,7 @@ npm run dev
 
 ### P02 · Identity and dataset · 3 h · M1.1–2, M2.1 · requires P01
 
-Generate auth schema from [Better Auth](https://better-auth.com/docs/installation). Add profile, catalogue, credentials and empty carts following [migration order](BACKEND_SCHEMA.md#seed). Implement A01, minimum A02, A04, scoped repositories and throttling. Stub no shared test account. Add validated JSON seed, CSV parity and manifest check. Provision development and production independently. Use a trivial login and profile form for the browser test.
+Generate auth schema from [Better Auth](https://better-auth.com/docs/installation). Add profile, catalogue, credentials and empty carts following [migration order](BACKEND_SCHEMA.md#seed). Implement A01, minimum A02, A04, scoped repositories and throttling. Stub no shared test account. Add validated JSON seed, CSV parity and manifest check. Provision development and production independently. Exercise signup, native automatic sign-in, onboarding and Genie in a browser with a fresh account.
 
 **Gate T02.** Run `npm run db:generate`, review SQL, migrate, seed twice, audit, then `npm test -- tests/integration/identity`. Compare counts, IDs and allergens. Test fresh identities, isolation, missing budgets and session revocation. Risk is accidental import drift or shared credentials.
 
@@ -152,7 +152,7 @@ Each test prefix below maps to [product traceability](PRD.md#traceability). Unit
 | ID | Layer and required assertions |
 |---|---|
 | T01 | Bootstrap. Clean npm ci, lint, typecheck, build, migrate and seed twice. Verify 120/3,000/40, closed IDs, duplicate offers, zero spice and no raw secrets in Git or client bundle. |
-| T02 | Identity. Test all four diets, unknown allergen refusal, peanut aliases, no budget, zero budget, invalid city, forged role, logout and revocation. Two identical A04 requests must be isolated. |
+| T02 | Identity. Verify signup sets a session cookie with one credential submission. Refresh onboarding, complete the profile and open Genie. Test existing logins and returning sessions with complete and incomplete profiles, protected review returns, missing-session recovery, duplicate email, invalid credentials, signed-out access, isolation, logout and revocation. Test all four diets, unknown allergen refusal, peanut aliases, no budget, zero budget, invalid city and forged role. Two identical A04 requests must be isolated. |
 | T03 | MCP. Both negotiation modes, Inspector, 401, disallowed origin, typed envelopes, schema failures, public production access, real Groq search, all tools discoverable at completion. |
 | T04 | Catalogue. D2114 at fallback gives 19 min and ₹272. Require same-offer filters. Verify rating boundary, pagination, distance, strict under vs inclusive up-to, duplicate names and a closed R013. |
 | T05 | Cart. D2103 blocked for peanut, D2121 blocked for veg, D2114 blocked for Jain. Two units of D2114 = ₹544. Validate a same-restaurant swap, rollback on conflict, two concurrent edits, duplicate key and stale version. |

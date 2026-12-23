@@ -1,14 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { signInInput, signUpInput } from "../../contracts/identity";
 import { accountEntry } from "../../lib/account-navigation";
 import { authClient } from "../../lib/auth-client";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
+// The server renders a disabled form until React can capture credential edits.
+const subscribe = () => () => {};
+
 export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: string | null }) {
+  const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const signingUp = mode === "signup";
   const action = signingUp ? "Sign up" : "Log in";
   const [name, setName] = useState("");
@@ -17,6 +21,7 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [recoverSignup, setRecoverSignup] = useState(false);
 
   const input = signingUp
     ? signUpInput.safeParse({ name, email, password })
@@ -33,18 +38,42 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
         ? await authClient.signUp.email({ name: name.trim(), email: input.data.email, password })
         : await authClient.signIn.email(input.data);
       if (result.error) {
+        if (signingUp && result.error.status >= 500) {
+          setPassword("");
+          setRecoverSignup(true);
+          return;
+        }
         setError(result.error.message ?? "The account request could not be completed.");
+        setBusy(false);
         return;
       }
 
       setPassword("");
-      window.location.replace(signingUp ? accountEntry("/login", next) : next ?? "/");
+      if (signingUp) {
+        const current = await authClient.getSession({ fetchOptions: { cache: "no-store" } });
+        if (!result.data?.user.id || current.data?.user.id !== result.data.user.id) {
+          setRecoverSignup(true);
+          return;
+        }
+      }
+      window.location.replace(signingUp ? accountEntry("/onboarding", next) : next ?? "/");
     } catch {
+      if (signingUp) {
+        setPassword("");
+        setRecoverSignup(true);
+        return;
+      }
       setError("Could not reach Twiggy Genie. Try again.");
-    } finally {
       setBusy(false);
     }
   }
+
+  if (recoverSignup) return (
+    <div className="mt-5 space-y-4">
+      <p role="alert">We couldn’t confirm your session. Continue to check again. If asked, log in with the email and password you just used.</p>
+      <a className="font-semibold text-primary underline" href={accountEntry("/onboarding", next)}>Continue</a>
+    </div>
+  );
 
   return (
     <>
@@ -52,12 +81,12 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
         {signingUp && (
           <div>
             <label className="mb-1 block text-sm font-semibold" htmlFor="account-name">Name</label>
-            <Input className="h-11" id="account-name" autoComplete="name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
+            <Input className="h-11" id="account-name" disabled={!hydrated || busy} autoComplete="name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
           </div>
         )}
         <div>
           <label className="mb-1 block text-sm font-semibold" htmlFor="account-email">Email</label>
-          <Input className="h-11" id="account-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
+          <Input className="h-11" id="account-email" disabled={!hydrated || busy} type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
         </div>
         <div>
           <label className="mb-1 block text-sm font-semibold" htmlFor="account-password">Password</label>
@@ -65,6 +94,7 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
             <Input
               className="h-11"
               id="account-password"
+              disabled={!hydrated || busy}
               type={showPassword ? "text" : "password"}
               autoComplete={signingUp ? "new-password" : "current-password"}
               minLength={8}

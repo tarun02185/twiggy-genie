@@ -17,8 +17,6 @@ async function onboard(page: Page, origin: string) {
       headers, data: { name: "Discovery Test", email, password },
     });
     expect(signedUp.status()).toBe(200);
-    const signedIn = await page.request.post("/api/auth/sign-in/email", { headers, data: { email, password } });
-    expect(signedIn.status()).toBe(200);
     const profile = await page.request.put("/api/profile", {
       headers, data: { city: "Bengaluru", address: publicTestAddress, diet: "veg", allergens: ["peanut"], budget: 500 },
     });

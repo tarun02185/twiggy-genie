@@ -35,7 +35,7 @@ The supplied **Twiggy Genie Hackathon PS** controls M1–M6, G1–G3, the scorin
 
 | ID | Priority and requirement | Accept when |
 |---|---|---|
-| M1.1 | P0 · Email signup, login, profile, logout | A returning customer restores city, address, diet, allergens and optional default budget. All four evaluation diets work. Logging out ends browser access. |
+| M1.1 | P0 · Email signup, login, profile, logout | Register once and enter profile onboarding already signed in. Login and returning sessions open Genie for a completed profile or onboarding for an incomplete one. Resume a validated protected link after setup. Restore city, address, diet, allergens and optional default budget. All four evaluation diets work. Logging out ends browser access. |
 | M1.2 | P0 · Ownership and test identities | Two identical token requests create separate users. A second identity cannot read or change the first user’s cart, chat, approval or order, even with known IDs. |
 | M2.1 | P0 · Find a feasible meal | Preserve all supplied IDs. Filter city, cuisine, diet, price, rating, spice and distance-based ETA. Show matches only when one actual dish satisfies all active filters. |
 | M2.2 | P0 · Cart integrity | Add, set quantity, remove and swap by ID. Show server totals after each change. A rejected mutation leaves the original basket intact. |

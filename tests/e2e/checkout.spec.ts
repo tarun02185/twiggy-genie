@@ -23,7 +23,6 @@ async function register(page: Page, origin: string) {
     headers, data: { name: "Checkout Browser", email, password },
   })).status()).toBe(200);
   emails.push(email);
-  expect((await page.request.post("/api/auth/sign-in/email", { headers, data: { email, password } })).status()).toBe(200);
   expect((await page.request.put("/api/profile", {
     headers, data: { city: "Pune", address: "Browser Test Road", diet: "veg", allergens: [], budget: 3_000 },
   })).status()).toBe(200);

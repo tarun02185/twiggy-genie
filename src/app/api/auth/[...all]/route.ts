@@ -73,6 +73,9 @@ export async function POST(request: Request): Promise<Response> {
     if (response.status >= 500) return authError(503, "UNAVAILABLE", "Authentication is temporarily unavailable.");
     if (!response.ok) {
       if (path === signInPath) return authError(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password.");
+      if (path === signUpPath && response.status === 400 && (await response.json()).code === "FAILED_TO_CREATE_SESSION") {
+        return authError(503, "UNAVAILABLE", "Authentication is temporarily unavailable.");
+      }
       return authError(response.status, "AUTH_FAILED", "The account request could not be completed.");
     }
 

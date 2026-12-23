@@ -46,11 +46,13 @@ A second hosted backend would add a deployment and auth boundary. Stateless serv
 
 ## Identity and HTTP
 
+Configure Better Auth with `emailAndPassword.autoSignIn: true`. Registration creates the account and database session through the native transactional adapter. Forward its cookie and verify the returned identity via A01 before opening onboarding. On an uncertain result the browser offers recovery without repeating the write. Duplicate registrations and invalid logins retain generic error text and rate limits. Immediate session issuance makes a fresh registration distinguishable from a duplicate.
+
 Accept HTTPS in deployment. Allow HTTP only on loopback in development. Return `Cache-Control: no-store` on private routes. Web requests use secure HttpOnly SameSite=Lax session cookies, server validation, same-origin checks and CSRF protection on mutations. Reject unexpected browser origins on MCP. Allow absent Origin for non-browser clients. Never reflect arbitrary origins. Use a fixed configured MCP origin, disallow redirects, ignore client-supplied host or provider URLs.
 
 | Principal | Entry and lifetime | Authority |
 |---|---|---|
-| Browser | Better Auth session, seven-day absolute policy, explicit sign-out | Own profile, history, conversation, token management and approval actions. Cookies alone cannot call MCP. |
+| Browser | Better Auth session created by email/password signup or login, seven-day absolute policy, explicit sign-out | Own profile, history, conversation, token management and approval actions. Cookies alone cannot call MCP. |
 | Genie | Server-created opaque delegated token, 90 seconds, tied to live session and when relevant conversation | Only the current user’s MCP tools within the credential scope. Preview binding uses the stable session and thread, allowing short token rotation. No token in frontend state. |
 | Personal | Signed-in user generates an opaque token shown once, 30 days or revoke | Own MCP resources. The specific credential is bound to its own previews. A personal token cannot write a browser approval. |
 | Evaluation | Fresh test principal and opaque credential, 24 hours | Only its own simulated commerce and evaluation chat. No browser account, token minting, profile switch or cross-user access. |

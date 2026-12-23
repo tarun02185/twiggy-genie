@@ -4,6 +4,7 @@ import { GET as getAuthSession, POST as authentication } from "../../../src/app/
 import { POST as createEvaluationToken } from "../../../src/app/api/eval/token/route";
 import { GET as getProfile, PUT as putProfile } from "../../../src/app/api/profile/route";
 import { getDatabase } from "../../../src/db/client";
+import { getAuth } from "../../../src/server/auth";
 import { testDatabaseUrl } from "../database";
 
 const origin = "http://127.0.0.1:3100";
@@ -51,24 +52,29 @@ describe.skipIf(!testDatabaseUrl)("signed-in identity and profile in PostgreSQL"
     vi.unstubAllEnvs();
   });
 
-  it("requires cookie sign-in after signup and never returns session credentials in JSON", async () => {
+  it("establishes the newly registered user's session using only the HttpOnly cookie", async () => {
     const person = userDetails();
     const signup = await authentication(request("/api/auth/sign-up/email", "POST", {
       ...person, email: ` ${person.email} `,
     }));
     expect(signup.status).toBe(200);
-    expect(signup.headers.getSetCookie()).toEqual([]);
-    expect(await signup.json()).toMatchObject({ user: { name: "Demo Diner" } });
+    const [issued] = signup.headers.getSetCookie();
+    expect(issued).toContain("HttpOnly");
+    expect(issued).toMatch(/SameSite=Lax/i);
+    const cookie = issued.split(";", 1)[0];
+    const account = await signup.json();
+    expect(Object.keys(account)).toEqual(["user"]);
+    expect(Object.keys(account.user).sort()).toEqual(["email", "id", "name"]);
+    expect(account.user.name).toBe("Demo Diner");
 
     const trimmed = await authentication(request("/api/auth/sign-in/email", "POST", {
       email: person.email, password: person.password.trim(),
     }));
     expect(trimmed.status).toBe(401);
 
-    const cookie = await signIn(person);
     const session = await getAuthSession(request("/api/auth/get-session", "GET", undefined, cookie));
     const data = await session.json();
-    expect(data.user.email).toBe(person.email);
+    expect(data.user).toEqual(account.user);
     expect(data.session).toHaveProperty("id");
     expect(data.session).not.toHaveProperty("token");
     const timeToExpiry = new Date(data.session.expiresAt).getTime() - Date.now();
@@ -116,6 +122,8 @@ describe.skipIf(!testDatabaseUrl)("signed-in identity and profile in PostgreSQL"
     const duplicate = await authentication(request("/api/auth/sign-up/email", "POST", {
       ...person, name: "Second registration", password: otherPassword,
     }));
+    expect(duplicate.status).toBe(422);
+    expect((await duplicate.json()).code).toBe("AUTH_FAILED");
     expect(duplicate.headers.getSetCookie()).toEqual([]);
     const invalid = await authentication(request("/api/auth/sign-in/email", "POST", {
       email: person.email, password: otherPassword,
@@ -125,6 +133,21 @@ describe.skipIf(!testDatabaseUrl)("signed-in identity and profile in PostgreSQL"
     const cookie = await signIn(person);
     const session = await getAuthSession(request("/api/auth/get-session", "GET", undefined, cookie));
     expect((await session.json()).user).toEqual(original);
+  });
+
+  it("reports a native session creation failure as recoverable without issuing a cookie", async () => {
+    const handler = vi.spyOn(getAuth(), "handler").mockResolvedValueOnce(
+      Response.json({ code: "FAILED_TO_CREATE_SESSION" }, { status: 400 }),
+    );
+    try {
+      const failed = await authentication(request("/api/auth/sign-up/email", "POST", userDetails()));
+      expect(failed.status).toBe(503);
+      expect((await failed.json()).code).toBe("UNAVAILABLE");
+      expect(failed.headers.getSetCookie()).toEqual([]);
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      handler.mockRestore();
+    }
   });
 
   it("rejects foreign origins and forged roles and invalidates a logged-out cookie", async () => {
