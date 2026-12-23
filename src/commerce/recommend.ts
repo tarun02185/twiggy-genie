@@ -146,7 +146,7 @@ export type PersonalOptions = ScoreContext & {
 };
 
 /**
- * Order eligible, query-ranked offers for a personalized Genie dish search. Relevance groups
+ * Order eligible, query-ranked offers for a personalized search (Genie or personal token). Relevance groups
  * come first (P07.5 match and preference keys, then dessert, then named meal); numerical
  * scores only order offers within a group. Groups stay separate through diversity.
  */
