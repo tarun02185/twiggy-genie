@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
+import { cartSchema, dishIdSchema, filtersSchema } from "../../contracts/discovery";
 import { and, desc, eq, gt, lt, lte, or, sql } from "drizzle-orm";
 import {
   chatResult, conversationState, toolTrace, toolUsage,
@@ -6,7 +8,7 @@ import {
 } from "../../contracts/chat";
 import { ChatError, type ChatContext } from "../../server/chat-context";
 import type { Database } from "../client";
-import { carts, conversations, orders, profiles, turns } from "../schema";
+import { carts, conversations, orders, profiles, receipts, turns } from "../schema";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type ConversationRow = typeof conversations.$inferSelect;
@@ -17,8 +19,23 @@ const roomScope = (ownerId: string, id: string) => and(eq(conversations.ownerId,
 const turnScope = (ownerId: string, id: string) => and(eq(turns.ownerId, ownerId), eq(turns.conversationId, id));
 const interrupted: ChatResult = {
   offers: [], cart: null,
-  error: { code: "TURN_INTERRUPTED", message: "That search was interrupted. Send a new request to try again.", retryable: true },
+  error: { code: "TURN_INTERRUPTED", message: "The reply was interrupted. Check your cart and reviews before continuing.", retryable: false },
 };
+
+const editPlan = z.strictObject({
+  operation: z.enum(["add_to_cart", "update_cart_item", "remove_from_cart", "swap_cart_item"]),
+  focus: dishIdSchema.nullable(), hard: filtersSchema.omit({ query: true }),
+  expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(),
+});
+
+export async function recordEdit(context: ChatContext, turn: TurnRow, input: z.input<typeof editPlan>) {
+  const plan = editPlan.parse(input);
+  const [saved] = await context.db.update(turns).set({ plan }).where(and(
+    turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
+    sql`${turns.plan} IS NULL`, gt(turns.leaseUntil, sql`clock_timestamp()`),
+  )).returning({ id: turns.id });
+  if (!saved) throw new ChatError(409, "STALE_CONVERSATION", "Reload the conversation before editing the cart.");
+}
 
 export function initialState(context: Pick<ChatContext, "profileRevision" | "cartVersion">): ConversationState {
   return {
@@ -47,13 +64,26 @@ function publicTurn(row: TurnRow): PublicTurn {
 async function ownedRoom(tx: Transaction, ownerId: string, id: string): Promise<ConversationRow> {
   const [room] = await tx.select().from(conversations).where(roomScope(ownerId, id)).for("update");
   if (!room) throw missing();
-  const [expired] = await tx.update(turns).set({
-    status: "interrupted", leaseUntil: null, finishedAt: sql`clock_timestamp()`, result: interrupted,
-  }).where(and(turnScope(ownerId, id), eq(turns.status, "running"), lte(turns.leaseUntil, sql`clock_timestamp()`))).returning({ id: turns.id });
+  const [expired] = await tx.select().from(turns).where(and(
+    turnScope(ownerId, id), eq(turns.status, "running"), lte(turns.leaseUntil, sql`clock_timestamp()`),
+  )).for("update");
   if (!expired) return room;
+  const state = conversationState.parse(room.state);
+  const plan = editPlan.safeParse(expired.plan);
+  const [receipt] = plan.success ? await tx.select().from(receipts).where(and(
+    eq(receipts.ownerId, ownerId), eq(receipts.requestId, plan.data.requestId), eq(receipts.operation, plan.data.operation),
+  )) : [];
+  const cart = receipt && cartSchema.parse(receipt.result);
+  const assistantText = cart ? "Your cart edit was saved before the reply was interrupted. Check your cart to continue."
+    : interrupted.error!.message;
+  await tx.update(turns).set({
+    status: "interrupted", leaseUntil: null, finishedAt: sql`clock_timestamp()`, assistantText,
+    result: cart ? { offers: [], cart, error: null } : interrupted,
+  }).where(eq(turns.id, expired.id));
   const [updated] = await tx.update(conversations).set({
     revision: room.revision + 1,
-    state: { ...conversationState.parse(room.state), pending: null },
+    state: { ...state, pending: null, ...(plan.success && { hard: plan.data.hard }),
+      ...(cart && plan.success && { cartVersion: cart.version, focus: plan.data.focus, choices: [] }) },
     updatedAt: sql`clock_timestamp()`,
   }).where(roomScope(ownerId, id)).returning();
   return updated;
@@ -134,12 +164,18 @@ export function claimTurn(context: ChatContext, input: ChatInput, safeText: stri
     const [running] = await tx.select({ id: turns.id }).from(turns).where(and(scope, eq(turns.status, "running")));
     if (running) return { kind: "error", error: new ChatError(409, "TURN_BUSY", "Another search is already running in this conversation.") } as const;
     const state = currentState(context, room.state);
+    const recent = await tx.select({ result: turns.result }).from(turns).where(and(scope, eq(turns.status, "complete")))
+      .orderBy(desc(turns.createdAt), desc(turns.id)).limit(6);
     const [turn] = await tx.insert(turns).values({
       ownerId: context.ownerId, conversationId: room.id, clientId: input.client_id, baseRevision: room.revision,
       inputDigest: digest, userText: safeText, status: "running",
       leaseUntil: sql`clock_timestamp() + interval '45 seconds'`,
     }).returning();
-    return { kind: "new", turn, state, revision: room.revision } as const;
+    const choices = state.choices.flatMap((id) => {
+      const offer = recent.flatMap((row) => row.result?.offers ?? []).find((offer) => offer.best.dish_id === id);
+      return offer ? [offer] : [];
+    });
+    return { kind: "new", turn, state, choices, revision: room.revision } as const;
   });
 }
 
@@ -174,7 +210,7 @@ export function finishTurn(context: ChatContext, turn: TurnRow, result: {
     const revision = room.revision + 1;
     const firstOffer = actual.output.offers[0];
     await tx.update(conversations).set({
-      state: actual.state, revision, updatedAt: sql`clock_timestamp()`,
+      state: conversationState.parse(actual.state), revision, updatedAt: sql`clock_timestamp()`,
       ...(room.revision === 0 && firstOffer ? { title: firstOffer.best.name.slice(0, 72) } : {}),
     }).where(scope);
     return { revision, output: actual.output, assistant: actual.assistantText };
