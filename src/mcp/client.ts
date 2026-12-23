@@ -7,9 +7,9 @@ import { checkoutTools } from "../contracts/checkout";
 import { orderTools } from "../contracts/orders";
 
 const tools = { ...discoveryTools, ...cartTools, ...checkoutTools, ...orderTools };
-type ToolName = keyof typeof tools;
-type ToolInput<Name extends ToolName> = z.input<(typeof tools)[Name]["input"]>;
-type ToolOutput<Name extends ToolName> = z.output<(typeof tools)[Name]["output"]>;
+export type ToolName = keyof typeof tools;
+export type ToolInput<Name extends ToolName> = z.input<(typeof tools)[Name]["input"]>;
+export type ToolOutput<Name extends ToolName> = z.output<(typeof tools)[Name]["output"]>;
 
 function schemaBody(schema: object) {
   return Object.fromEntries(Object.entries(schema).filter(([key]) => key !== "$schema"));

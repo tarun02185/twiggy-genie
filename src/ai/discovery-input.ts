@@ -8,7 +8,7 @@ export function safeUserText(text: string, address: string | null): string {
     value = value.replace(new RegExp(escaped, "gi"), "[address]");
   }
   return value
-    .replace(/\b(?:gsk_|tg_(?:eval|genie|personal)_)[A-Za-z0-9_-]+/gi, "[credential]")
+    .replace(/\b(?:gsk_|tg_[a-z]+_)[A-Za-z0-9_-]+/gi, "[credential]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "[credential]")
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[email]")
     .replace(/\b(?:deliver(?:y)? to|my address is|send it to)\s+[^\n.!?]+/gi, "[address]")

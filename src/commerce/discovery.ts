@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { and, eq, gt, sql } from "drizzle-orm";
+import { turns } from "../db/schema";
+import { swapLookup } from "../db/repositories/conversations";
 import type { Filters, Offer, menuInput, searchInput } from "../contracts/discovery";
 import type { Database } from "../db/client";
 import { assessBasket, getBasket } from "./cart";
@@ -21,10 +24,19 @@ function queryMatch(offer: Offer, query: string, menu: boolean) {
   };
 }
 
-async function findOffers(tx: Transaction, ownerId: string, filters: Filters, restaurantId?: string) {
+async function findOffers(tx: Transaction, ownerId: string, filters: Filters, restaurantId?: string, turnId?: string) {
   mergeRestrictions({}, filters);
   const { profile, basket } = await getBasket(tx, ownerId);
   const catalogue = await cityDishes(tx, profile, restaurantId);
+  const [turn] = turnId ? await tx.select({ plan: turns.plan }).from(turns).where(and(eq(turns.ownerId, ownerId),
+    eq(turns.id, turnId), eq(turns.status, "running"), gt(turns.leaseUntil, sql`clock_timestamp()`))) : [];
+  const lookup = swapLookup.safeParse(turn?.plan).data;
+  const source = lookup && basket.lines.find((line) => line.dishId === lookup.source);
+  if (lookup && (!source || basket.version !== lookup.expectedVersion || restaurantId !== basket.restaurantId)) {
+    throw new CommerceError("STALE_CART", "Your cart changed. Choose the item to swap again.");
+  }
+  const sourceDish = source && catalogue.rows.find((row) => row.id === source.dishId);
+  const remaining = source ? { ...basket, lines: basket.lines.filter((line) => line !== source) } : basket;
   const menuRestaurant = restaurantId ? catalogue.restaurants.get(restaurantId)?.restaurant : undefined;
   const query = normalizedName(filters.query ?? "");
   if (filters.query && !query) return { offers: [], restaurant: menuRestaurant };
@@ -38,18 +50,19 @@ async function findOffers(tx: Transaction, ownerId: string, filters: Filters, re
     sameRestaurantFilters = null;
   }
   const current = sameRestaurantFilters && basket.restaurantId && catalogue.restaurants.has(basket.restaurantId)
-    ? assessBasket(profile, { ...basket, hard: sameRestaurantFilters }, catalogue) : null;
+    ? assessBasket(profile, { ...remaining, hard: sameRestaurantFilters }, catalogue) : null;
   const ranked: { offer: Offer; exact: boolean }[] = [];
   for (const row of catalogue.rows) {
     const match = catalogue.restaurants.get(row.restaurantId);
     if (!match || (named && named !== row.restaurantId)) continue;
     const dish = menuDish(row, match.travel);
     if (!dish) continue;
+    if (source && (row.id === source.dishId || (lookup?.lessSpicy && (!sourceDish || dish.spice_level >= sourceDish.spiceLevel)))) continue;
     const same = row.restaurantId === basket.restaurantId;
     const active = same ? sameRestaurantFilters : filters;
     if (!active || !evaluateOffer(profile, active, match.restaurant, dish)) continue;
     if (same && (!current || current.issues.length
-      || current.cart.total + dish.price > (current.cart.limit_inr ?? Infinity)
+      || current.cart.total + dish.price * (source?.quantity ?? 1) > (current.cart.limit_inr ?? Infinity)
       || basket.lines.some((line) => line.dishId === row.id && line.quantity === 50))) continue;
     const offer = { restaurant: match.restaurant, best: dish };
     const found = queryMatch(offer, query, Boolean(restaurantId));
@@ -75,9 +88,9 @@ export function searchRestaurants(db: Database, ownerId: string, input: z.output
   }, readOnly);
 }
 
-export function getMenu(db: Database, ownerId: string, input: z.output<typeof menuInput>) {
+export function getMenu(db: Database, ownerId: string, input: z.output<typeof menuInput>, turnId?: string) {
   return db.transaction(async (tx) => {
-    const { offers, restaurant } = await findOffers(tx, ownerId, input.filters, input.restaurant_id);
+    const { offers, restaurant } = await findOffers(tx, ownerId, input.filters, input.restaurant_id, turnId);
     if (!restaurant) throw new CommerceError("NOT_FOUND", "Restaurant is unavailable.");
     const result = page(offers.map((offer) => offer.best), input.limit, input.offset);
     return { restaurant, dishes: result.items, next_offset: result.next_offset };

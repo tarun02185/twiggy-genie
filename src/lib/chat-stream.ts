@@ -1,7 +1,7 @@
 import type { ChatEvents } from "../contracts/chat";
 
 type Received = { [Name in keyof ChatEvents]: { name: Name; data: ChatEvents[Name] } }[keyof ChatEvents];
-const events = new Set(["accepted", "tool", "text", "choices", "cart", "error", "done"]);
+const events = new Set(["accepted", "tool", "text", "choices", "cart", "review", "order", "error", "done"]);
 
 export async function readChatStream(response: Response, emit: (event: Received) => void) {
   if (!response.body) throw new Error("No response stream.");

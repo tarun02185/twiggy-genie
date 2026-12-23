@@ -73,6 +73,7 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
     const roomScope = roomId ? and(eq(conversations.ownerId, ownerId), eq(conversations.id, roomId)) : undefined;
     const [room] = roomScope ? await tx.select().from(conversations).where(roomScope).for("update") : [];
     const state = room ? conversationState.parse(room.state) : null;
+    if (state?.pending?.kind === "restriction") throw new CommerceError("CLARIFICATION_REQUIRED", state.pending.question);
     const incoming = mergeRestrictions(state?.hard ?? {}, input.filters);
     const hard = mergeRestrictions(basket.hard, incoming);
     const candidate = { ...basket, hard };
@@ -124,6 +125,14 @@ async function currentPreview(tx: Transaction, context: BasketContext, preview: 
   if (preview.expiresAt <= now) error = new CommerceError("PREVIEW_EXPIRED", "This review expired. Review your cart again.");
   else if (preview.cartVersion !== context.basket.version || preview.profileRevision !== context.profile.revision) error = stale();
   else {
+    if (preview.conversationId) {
+      const [room] = await tx.select({ state: conversations.state }).from(conversations).where(and(
+        eq(conversations.ownerId, preview.ownerId), eq(conversations.id, preview.conversationId),
+      ));
+      const state = room && conversationState.parse(room.state);
+      if (!state || state.pending?.kind === "restriction" || state.reviewId !== preview.id
+        || !isDeepStrictEqual(mergeRestrictions(context.basket.hard, state.hard), context.basket.hard)) return stale();
+    }
     const checked = await inspectBasket(tx, context.profile, context.basket);
     if (checked.priceChanged) {
       await refreshPrices(tx, preview.ownerId, context, checked);

@@ -70,7 +70,8 @@ describe.skipIf(!testDatabaseUrl)("T06 and T07 checkout through all three author
       state: { schemaVersion: 1, profileRevision: 0, cartVersion: 0, hard: {}, soft: {}, choices: [], focus: null,
         pending: null, reviewId: null, lastOrderId: null, locale: "en" },
     }).returning({ id: conversations.id });
-    return { db, mode: "web" as const, ownerId, sessionId, roomId: room.id, address: "Checkout Test Road", profileRevision: 0, cartVersion: 0 };
+    return { db, mode: "web" as const, ownerId, sessionId, roomId: room.id, address: "Checkout Test Road",
+      profileRevision: 0, cartVersion: 0, budget: 3_000 };
   }
 
   async function evalIdentity() {

@@ -65,6 +65,31 @@ test.describe("checkout over Browser and independent MCP", () => {
     }
   });
 
+  test("resume a selected dish after reload, edit by text and confirm only the displayed review", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await page.goto("/genie");
+    async function send(text: string) {
+      await page.getByLabel("Message Genie").fill(text);
+      const response = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      expect(await (await response).text()).toContain("event: done");
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    }
+    await send("Show dosa options");
+    await page.getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
+    await expect(page.getByText(`Matching dishes from ${shop}.`)).toBeVisible();
+    await send("I'll take the first one");
+    await expect(page.getByText(`1 × ${dish}`, { exact: true })).toBeVisible();
+    await page.reload();
+    await send("Make it two");
+    await expect(page.getByText(`2 × ${dish}`, { exact: true })).toBeVisible();
+    await send("Review my order");
+    await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
+    await send("yes");
+    await expect(page.getByRole("link", { name: "Track order", exact: true })).toBeVisible();
+    await expect(page.getByText("Your cart is empty.")).toBeVisible();
+  });
+
   test("Genie checkout reviews the exact total and waits for explicit approval", async ({ page, baseURL }) => {
     const email = await register(page, baseURL!);
     await page.goto("/genie");

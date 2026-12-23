@@ -47,8 +47,8 @@ const providers: Record<ModelUsage["provider"], Provider> = {
             start(controller) {
               controller.enqueue({ type: "stream-start", warnings: [] });
               controller.enqueue({
-                type: "tool-call", toolCallId: "fixture-search", toolName: "search_restaurants",
-                input: JSON.stringify({ filters: query ? { query } : {}, limit: 3 }),
+                type: "tool-call", toolCallId: "fixture-plan", toolName: "propose_intent",
+                input: JSON.stringify({ action: /^order\b/i.test(text) ? "add" : "search", query, hard: {}, soft: {}, unresolved: [] }),
               });
               controller.enqueue({
                 type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" },

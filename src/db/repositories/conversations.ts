@@ -22,17 +22,21 @@ const interrupted: ChatResult = {
   error: { code: "TURN_INTERRUPTED", message: "The reply was interrupted. Check your cart and reviews before continuing.", retryable: false },
 };
 
-const editPlan = z.strictObject({
+export const swapLookup = z.strictObject({
+  operation: z.literal("find_replacement"), source: dishIdSchema, lessSpicy: z.boolean(),
+  expectedVersion: z.number().int().nonnegative(),
+});
+export const editPlan = z.strictObject({
   operation: z.enum(["add_to_cart", "update_cart_item", "remove_from_cart", "swap_cart_item"]),
   focus: dishIdSchema.nullable(), hard: filtersSchema.omit({ query: true }),
-  expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(),
+  expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(), lessSpicy: z.boolean().optional(),
 });
 
-export async function recordEdit(context: ChatContext, turn: TurnRow, input: z.input<typeof editPlan>) {
-  const plan = editPlan.parse(input);
+export async function recordEdit(context: ChatContext, turn: TurnRow, input: z.input<typeof editPlan> | z.input<typeof swapLookup>) {
+  const plan = z.union([editPlan, swapLookup]).parse(input);
   const [saved] = await context.db.update(turns).set({ plan }).where(and(
     turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
-    sql`${turns.plan} IS NULL`, gt(turns.leaseUntil, sql`clock_timestamp()`),
+    or(sql`${turns.plan} IS NULL`, sql`${turns.plan}->>'operation' = 'find_replacement'`), gt(turns.leaseUntil, sql`clock_timestamp()`),
   )).returning({ id: turns.id });
   if (!saved) throw new ChatError(409, "STALE_CONVERSATION", "Reload the conversation before editing the cart.");
 }
@@ -48,7 +52,8 @@ function currentState(context: ChatContext, state: unknown): ConversationState {
   const saved = conversationState.safeParse(state);
   if (!saved.success) throw new ChatError(409, "STALE_CONVERSATION", "Start a new conversation to continue.");
   if (saved.data.profileRevision !== context.profileRevision || saved.data.cartVersion !== context.cartVersion) {
-    return { ...initialState(context), hard: saved.data.hard };
+    return { ...initialState(context), hard: saved.data.hard, soft: saved.data.soft, lastOrderId: saved.data.lastOrderId,
+      pending: saved.data.pending?.kind === "restriction" ? { ...saved.data.pending, version: context.cartVersion } : null };
   }
   return saved.data;
 }
@@ -196,7 +201,8 @@ export function finishTurn(context: ChatContext, turn: TurnRow, result: {
       ...result,
       assistantText: "Your profile or cart changed during the search. Try again with the current settings.",
       output: { offers: [], cart: null, error: { code: "STALE_CONTEXT", message: "Review your current settings and try again.", retryable: false } },
-      state: { ...initialState({ profileRevision: current.profileRevision, cartVersion: currentCartVersion }), hard: result.state.hard },
+      state: { ...initialState({ profileRevision: current.profileRevision, cartVersion: currentCartVersion }), hard: result.state.hard,
+        soft: result.state.soft, lastOrderId: result.state.lastOrderId },
       status: "failed" as const,
     } : result;
     const [saved] = await tx.update(turns).set({

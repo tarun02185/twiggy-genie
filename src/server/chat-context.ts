@@ -46,10 +46,11 @@ export async function getChatContext(request: Request, mutation = false) {
     identity = { mode: "web", ownerId: profile.id, sessionId: principal.sessionId };
   }
   const [owned] = await db.select({
-    address: profiles.address, profileRevision: profiles.revision, cartVersion: carts.version,
+    address: profiles.address, budgetPaise: profiles.budgetPaise, profileRevision: profiles.revision, cartVersion: carts.version,
   }).from(profiles).leftJoin(carts, eq(carts.ownerId, profiles.id)).where(eq(profiles.id, identity.ownerId));
   if (!owned) throw credentialsError();
-  return { ...identity, db, ...owned, cartVersion: owned.cartVersion ?? 0 };
+  return { ...identity, db, address: owned.address, profileRevision: owned.profileRevision,
+    budget: owned.budgetPaise === null ? null : owned.budgetPaise / 100, cartVersion: owned.cartVersion ?? 0 };
 }
 
 export type ChatContext = Awaited<ReturnType<typeof getChatContext>>;

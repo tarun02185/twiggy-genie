@@ -128,6 +128,8 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
   const [swap, setSwap] = useState<{ dishId: string; version: number } | null>(null);
   const [replacement, setReplacement] = useState<{ offer: Offer; version: number } | null>(null);
   const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
+  const displayedStage = useRef<{ id: string; stage: number } | null>(null);
+  const rememberStage = useCallback((stage: { id: string; stage: number } | null) => { displayedStage.current = stage; }, []);
   const [lastOrderId, setLastOrderId] = useState(initial?.state.lastOrderId ?? null);
   const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
@@ -207,9 +209,19 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
       retry.current = { roomId: id, revision, clientId, text };
       setPending({ id: clientId, user_text: text, assistant_text: null, status: "running", result: null, tool_summary: [] });
 
+      const stage = displayedStage.current;
+      let decision: { review_id: string; stage_nonce: string } | undefined;
+      if (!menu && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
+        const challenge = await fetch(`/api/reviews/${stage.id}/challenge`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
+          body: JSON.stringify({ stage: stage.stage }),
+        });
+        if (!challenge.ok) { setNotice("The review changed. Open the current review again."); return; }
+        decision = { review_id: stage.id, stage_nonce: (await challenge.json()).stage_nonce };
+      }
       const response = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
-        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text,
+        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text, ...decision,
           ...(menu && { selection: { kind: "menu", ref: menu.best.dish_id } }),
         }),
       });
@@ -239,6 +251,12 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           case "cart":
             acceptCart(event.data.cart);
             break;
+          case "review":
+            setReviewId(event.data.review_id);
+            break;
+          case "order":
+            setLastOrderId(event.data.order.order_id);
+            break;
           case "error":
             if (event.data.code === "STALE_CONVERSATION") setNotice("The conversation changed. Review the latest messages.");
             break;
@@ -256,6 +274,8 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           const loaded = await readDetail(id);
           if (loaded) {
             setDetail(loaded);
+            setReviewId(loaded.state.reviewId);
+            setLastOrderId(loaded.state.lastOrderId);
             const cart = loaded.turns.findLast((turn) => turn.result?.cart)?.result?.cart;
             if (cart) setLiveCart((previous) => !previous || previous.version <= cart.version ? cart : previous);
             setPending(null);
@@ -377,7 +397,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
           {lastOrderId && <p className="rounded-lg border border-border p-3">
             Order placed. <Link href={`/orders/${lastOrderId}`} className="font-semibold text-primary underline">Track order</Link>
           </p>}
-          {reviewId && <ReviewCard key={reviewId} id={reviewId} onClose={() => setReviewId(null)}
+          {reviewId && <ReviewCard key={reviewId + ":" + detail?.revision} id={reviewId} onStage={rememberStage} onClose={() => setReviewId(null)}
             onPlaced={(id) => { setLastOrderId(id); void refreshCart(); }} />}
           {!detail?.turns.length && !pending && (
             <section className="space-y-4">

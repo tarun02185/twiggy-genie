@@ -7,8 +7,9 @@ import { Button } from "../ui/button";
 
 const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 
-export function ReviewCard({ id, onClose, onPlaced }: {
+export function ReviewCard({ id, onClose, onPlaced, onStage }: {
   id: string; onClose?: () => void; onPlaced?: (id: string) => void;
+  onStage?: (stage: { id: string; stage: number } | null) => void;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [notice, setNotice] = useState("");
@@ -17,6 +18,11 @@ export function ReviewCard({ id, onClose, onPlaced }: {
   const lock = useRef(false);
   const placedCallback = useRef(onPlaced);
   useEffect(() => { placedCallback.current = onPlaced; }, [onPlaced]);
+  useEffect(() => {
+    onStage?.(review?.source === "genie" && review.status === "open" && review.approved < review.required
+      && Date.parse(review.expires_at) > Date.now() ? { id, stage: review.approved + 1 } : null);
+    return () => onStage?.(null);
+  }, [id, review, onStage]);
   const base = `/api/reviews/${id}`;
 
   const refresh = useCallback(async () => {

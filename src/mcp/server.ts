@@ -50,7 +50,7 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
     inputSchema: discoveryTools.get_menu.input,
     outputSchema: discoveryTools.get_menu.output,
     annotations: readOnly,
-  }, (args) => result("get_menu", traceId, () => getMenu(db, ownerId, args)));
+  }, (args) => result("get_menu", traceId, () => getMenu(db, ownerId, args, traceId)));
 
   server.registerTool("view_cart", {
     description: "View the current user's cart and effective budget.",

@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
+import { editPlan } from "../db/repositories/conversations";
 import type { CartMutation } from "../contracts/cart";
 import { conversationState } from "../contracts/chat";
 import { cartSchema, filtersSchema, type Cart, type Dish, type Filters } from "../contracts/discovery";
 import type { Database } from "../db/client";
-import { cartItems, carts, conversations, dishes, profiles, receipts } from "../db/schema";
+import { cartItems, carts, conversations, dishes, profiles, receipts, turns } from "../db/schema";
 import { liveCredential, type McpPrincipal } from "../server/credentials";
 import { cityDishes, menuDish, readOnly, type Profile, type Transaction } from "./catalogue";
 import { CommerceError } from "./error";
@@ -146,12 +147,33 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     const roomScope = conversationId ? and(eq(conversations.id, conversationId), eq(conversations.ownerId, ownerId)) : undefined;
     const [room] = roomScope ? await tx.select().from(conversations).where(roomScope).for("update") : [];
     const state = room ? conversationState.parse(room.state) : null;
-    const incoming = name === "remove_from_cart" ? {} : mergeRestrictions(state?.hard ?? {}, mutation.args.filters);
+    if (state?.pending?.kind === "restriction" && name !== "remove_from_cart") {
+      throw new CommerceError("CLARIFICATION_REQUIRED", state.pending.question);
+    }
+    const [worker] = args.request_id ? await tx.select().from(turns).where(and(eq(turns.ownerId, ownerId),
+      eq(turns.id, args.request_id))).for("share") : [];
+    const plan = editPlan.safeParse(worker?.plan).data;
+    if (worker && (worker.status !== "running" || !worker.leaseUntil || worker.leaseUntil.getTime() <= Date.now()
+      || plan?.operation !== name || plan.expectedVersion !== args.expected_version
+      || (conversationId && conversationId !== worker.conversationId))) {
+      throw new CommerceError("STALE_CART", "This conversation edit has expired.");
+    }
+    const active = { ...state?.hard };
     const line = basket.lines.find((item) => item.dishId === args.dish_id);
     if (name !== "add_to_cart" && !line) throw new CommerceError("LINE_MISSING", "That item is no longer in your cart.");
     if (name === "update_cart_item" && mutation.args.revision_ref) {
-      throw new CommerceError("FILTER_CONFLICT", "A current, approved budget revision is required.");
+      const pending = state?.pending;
+      if (principal.kind !== "genie" || pending?.kind !== "revise_limit" || pending.id !== mutation.args.revision_ref
+        || pending.sessionId !== principal.sessionId || pending.expiresAt <= Date.now() || pending.version !== basket.version
+        || pending.amount !== mutation.args.filters.max_total || line?.quantity !== mutation.args.quantity
+        || (basket.hard.max_total !== undefined && capThreadId !== conversationId)
+        || pending.amount > (profile.budgetPaise === null ? Infinity : profile.budgetPaise / 100)) {
+        throw new CommerceError("FILTER_CONFLICT", "A current, approved budget revision within your profile limit is required.");
+      }
+      delete active.max_total;
+      delete basket.hard.max_total;
     }
+    const incoming = name === "remove_from_cart" ? {} : mergeRestrictions(active, mutation.args.filters);
     const targetId = name === "swap_cart_item" ? mutation.args.replacement_id : args.dish_id;
     if (name === "swap_cart_item" && targetId === args.dish_id) {
       throw new CommerceError("FILTER_CONFLICT", "Select a different dish to swap.");
@@ -177,10 +199,16 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     if (name === "update_cart_item" && line) candidate.set(line.dishId, { ...line, quantity: mutation.args.quantity });
     if (target) {
       const existing = candidate.get(targetId);
+      let predicates = existing?.predicates ?? {};
+      if (name === "swap_cart_item" && plan?.lessSpicy) {
+        const original = catalogue.rows.find((row) => row.id === args.dish_id);
+        if (!original || target.spiceLevel >= original.spiceLevel) throw new CommerceError("FILTER_CONFLICT", "Choose a milder replacement.");
+        predicates = mergeRestrictions(predicates, { max_spice: original.spiceLevel - 1 });
+      }
       candidate.set(targetId, {
         ownerId, restaurantId, dishId: targetId, pricePaise: target.pricePaise,
         quantity: (existing?.quantity ?? 0) + (name === "add_to_cart" ? mutation.args.quantity : line!.quantity),
-        predicates: existing?.predicates ?? {},
+        predicates,
       });
     }
     const lines = [...candidate.values()].sort((a, b) => a.dishId.localeCompare(b.dishId));
@@ -200,7 +228,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
         return new CommerceError("RESTAURANT_SWITCH", "Replace your current cart with this dish?", false, { version: basket.version });
       }
       if (args.expected_version === undefined || (principal.kind === "genie" && (
-        !pending || pending.sessionId !== sessionId || pending.version !== basket.version
+        pending?.kind !== "switch" || pending.sessionId !== sessionId || pending.version !== basket.version
         || pending.dishId !== targetId || pending.quantity !== mutation.args.quantity || pending.expiresAt <= now
       ))) throw new CommerceError("RESTAURANT_SWITCH", "Review and approve the current cart replacement first.");
     }

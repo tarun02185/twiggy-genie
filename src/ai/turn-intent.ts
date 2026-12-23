@@ -1,0 +1,58 @@
+import { normalizedName } from "../commerce/policy";
+
+const numbers = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const numberPattern = "(\\d+|" + numbers.join("|") + ")";
+function count(raw: string) {
+  return /^\d+$/.test(raw) ? Number(raw) : numbers.indexOf(raw);
+}
+export const affirmative = /^(?:yes|yes please|confirm|approve|go ahead)[.!]?$/i;
+export const negative = /^(?:no|no thanks|decline|keep (?:it|my cart))[.!]?$/i;
+export function editIntent(text: string) {
+  const clean = text.trim().toLowerCase().replace(/^(?:please |can you |could you )/, "").replace(/(?: please)?[.!?]*$/, "");
+  const relative = clean.match(new RegExp("^(?:add |give me |put in )?" + numberPattern + " (?:more|extra)(?: (?:of )?(.+))?$"));
+  if (relative) return { action: "increment" as const, quantity: count(relative[1]), ref: relative[2] ?? "" };
+  if (/^(?:add another|one more|another one|double it)$/.test(clean)) return { action: clean === "double it" ? "double" as const : "increment" as const, quantity: 1, ref: "" };
+  const absolute = clean.match(new RegExp("^(?:make|set|change|update|increase|reduce) (.+?) (?:to |x )?" + numberPattern + "(?: (?:units|servings|portions))?$"));
+  if (absolute) return { action: "set" as const, quantity: count(absolute[2]), ref: absolute[1] };
+  const remove = clean.match(/^(?:remove|drop|take out) (.+?)(?: from (?:my|the) (?:basket|cart))?$/);
+  if (remove) return { action: "remove" as const, quantity: 1, ref: remove[1] };
+  const add = clean.match(new RegExp("^(?:add|put in|i(?:'ll| will) take|go with|pick) (?:"
+    + numberPattern + " (?:of )?)?(.+?)(?: to (?:my|the) (?:basket|cart))?$"));
+  if (add) return { action: "add" as const, quantity: add[1] ? count(add[1]) : 1, ref: add[2] };
+  const swap = clean.match(/^(?:swap|replace|switch) (.+?) (?:for|with|to) (.+)$/);
+  if (swap) return { action: "swap" as const, quantity: 1, ref: swap[1], replacement: swap[2] };
+  return null;
+}
+
+export function resolveReference(ref: string, items: { dish_id: string; name: string }[], focus: string | null) {
+  const words = normalizedName(ref).replace(/\b(?:the|that|this|option|item|one|dish|quantity|of|please)\b/g, " ").trim();
+  const ordinal = ["first", "second", "third"].indexOf(words);
+  if (ordinal >= 0) return items[ordinal]?.dish_id;
+  if (!words || /^(?:it|them|those|these|my order)$/.test(words)) {
+    return items.find((line) => line.dish_id === focus)?.dish_id ?? (items.length === 1 ? items[0].dish_id : undefined);
+  }
+  const found = items.filter((line) => line.dish_id.toLowerCase() === words ||
+    words.split(/\s+/).every((token) => normalizedName(line.name).split(" ").includes(token)));
+  return found.length === 1 ? found[0].dish_id : undefined;
+}
+
+export function requestedFood(text: string) {
+  const cleaned = text.trim().replace(/^(?:please |can you |could you )/i, "");
+  const match = /^(order|get me|buy|i(?:'d like| would like| want)|find me|show me)\s+(.+)$/i.exec(cleaned);
+  if (!match) return null;
+  const object = match[2].split(/[,;.!?]|\s+(?:for (?:the|my|our) |under |below |within |up to |that arrives |without |with no )/i)[0].trim();
+  const restaurant = /^(?:.*?\s+)?from\s+(.+)$/i.exec(object);
+  const amount = object.match(new RegExp("^" + numberPattern + "\\s+", "i"));
+  const food = object.slice(amount?.[0].length ?? 0).replace(/^(?:a|an|some|the)\s+/i, "");
+  const generic = /^(?:something|anything|food|a meal|lunch|dinner|breakfast)\b/i.test(food);
+  return {
+    order: /^(order|get me|buy)$/i.test(match[1]), quantity: amount ? count(amount[1].toLowerCase()) : 1,
+    restaurant: restaurant?.[1].trim(), query: restaurant?.[1].trim() ?? (generic ? undefined : food),
+    dish: restaurant ? food.split(/\s+from\s+/i)[0].replace(/^from\s+.+$/i, "") : generic ? "" : food,
+  };
+}
+
+export function namedMatch(name: string, query: string) {
+  const tokens = normalizedName(name).split(" ");
+  return normalizedName(query).split(" ").every((term) => tokens.includes(term) || (term.endsWith("s") && tokens.includes(term.slice(0, -1))));
+}
