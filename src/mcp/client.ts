@@ -18,7 +18,7 @@ function schemaBody(schema: object) {
 export async function openDiscoveryClient(
   endpoint: URL,
   bearer: string,
-  options: { mode?: "auto" | "legacy"; traceId?: string; signal?: AbortSignal } = {},
+  options: { mode?: "auto" | "legacy"; traceId?: string; signal?: AbortSignal; timeoutMs?: number } = {},
 ) {
   const headers: Record<string, string> = { Authorization: `Bearer ${bearer}` };
   if (options.traceId) headers["X-Twiggy-Trace"] = options.traceId;
@@ -32,11 +32,11 @@ export async function openDiscoveryClient(
     },
   });
   const client = new Client({ name: "twiggy-genie", version: "0.1.0" }, {
-    versionNegotiation: { mode: options.mode ?? "auto", probe: { timeoutMs: 5_000, maxRetries: 0 } },
+    versionNegotiation: { mode: options.mode ?? "auto", probe: { timeoutMs: options.timeoutMs ?? 5_000, maxRetries: 0 } },
   });
   try {
     await client.connect(transport);
-    const discovery = await client.listTools(undefined, { timeout: 5_000, signal: options.signal });
+    const discovery = await client.listTools(undefined, { timeout: options.timeoutMs ?? 5_000, signal: options.signal });
     for (const name of Object.keys(tools) as ToolName[]) {
       const advertised = discovery.tools.find((tool) => tool.name === name);
       const expectedInput = z.toJSONSchema(tools[name].input, { io: "input" });
@@ -58,7 +58,7 @@ export async function openDiscoveryClient(
     era: client.getProtocolEra(),
     async call<Name extends ToolName>(name: Name, args: ToolInput<Name>): Promise<ToolOutput<Name>> {
       const input = tools[name].input.parse(args);
-      const result = await client.callTool({ name, arguments: input }, { timeout: 7_000, signal: options.signal });
+      const result = await client.callTool({ name, arguments: input }, { timeout: options.timeoutMs ?? 7_000, signal: options.signal });
       return tools[name].output.parse(result.structuredContent) as ToolOutput<Name>;
     },
     close: () => client.close(),

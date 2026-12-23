@@ -1,7 +1,7 @@
 import { runConversation, UncertainEdit } from "../../../ai/conversation";
 import { safeUserText } from "../../../ai/discovery-input";
 import { chatInput, type ChatEvents, type ChatResult, type ToolTrace } from "../../../contracts/chat";
-import { claimTurn, finishTurn } from "../../../db/repositories/conversations";
+import { claimTurn, finishTurn, saveUncertainAttempt } from "../../../db/repositories/conversations";
 import { ChatError, chatProblem, getChatContext } from "../../../server/chat-context";
 import { problem, readJson } from "../../../server/http";
 import { consumeRateWindow } from "../../../server/rate";
@@ -77,8 +77,11 @@ export async function POST(request: Request): Promise<Response> {
       const outcome = await runConversation(context, claim, input, text, (event) => {
         tools.push(event);
         emit("tool", event);
-      }, signal).catch((error: unknown) => {
-        if (error instanceof UncertainEdit) return null;
+      }, signal).catch(async (error: unknown) => {
+        if (error instanceof UncertainEdit) {
+          await saveUncertainAttempt(context, claim.turn, tools, error.usage);
+          return null;
+        }
         throw error;
       });
       if (!outcome) {

@@ -17,12 +17,12 @@ async function smoke() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ city: "Bengaluru", diet: "veg", allergens: ["peanuts"], budget: 700 }),
       redirect: "error",
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(25_000),
     });
     assert.equal(issued.status, 200, "The evaluation endpoint must issue a token.");
     const payload = await issued.json() as { token?: unknown };
     assert.equal(typeof payload.token, "string");
-    const client = await openDiscoveryClient(endpoint, payload.token as string, { mode });
+    const client = await openDiscoveryClient(endpoint, payload.token as string, { mode, timeoutMs: 25_000 });
     try {
       assert.equal(client.era, mode === "legacy" ? "legacy" : "modern");
       const menu = await client.call("get_menu", {

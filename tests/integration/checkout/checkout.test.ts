@@ -5,7 +5,8 @@ import { cartTools } from "../../../src/contracts/cart";
 import { mutateCart, viewCart } from "../../../src/commerce/cart";
 import { decideReview, genieReviewId, placeOrder, previewOrder, readReview } from "../../../src/commerce/checkout";
 import { createDatabase } from "../../../src/db/client";
-import { carts, conversations, dishes, orders, previews, profiles, restaurants, session, user } from "../../../src/db/schema";
+import { claimTurn, getConversation, recordControl } from "../../../src/db/repositories/conversations";
+import { carts, conversations, dishes, orders, previews, profiles, restaurants, session, turns, user } from "../../../src/db/schema";
 import { createEvaluationIdentity, issueDiscoveryCredential, issuePlacementCredential, resolveDiscoveryPrincipal } from "../../../src/server/credentials";
 import { createPersonalToken, revokePersonalToken } from "../../../src/server/personal-tokens";
 import { openConfirmation } from "../../../src/server/review-secret";
@@ -98,6 +99,44 @@ describe.skipIf(!testDatabaseUrl)("T06 and T07 checkout through all three author
     const nonce = issued.stage_nonce!;
     return decideReview(owner, id, stage, { nonce, value: "approve" });
   }
+
+  it("restores a committed review and receipt across two interrupted responses without placing twice", async () => {
+    const owner = await web();
+    const { db, ownerId, sessionId, roomId } = owner;
+    const bearer = (await issueDiscoveryCredential(db, ownerId, sessionId, roomId))!;
+    const principal = (await resolveDiscoveryPrincipal(db, bearer))!;
+    const cart = await add(principal, 1);
+    const context = { ...owner, cartVersion: cart.version };
+    const start = async (text: string, revision: number) => {
+      const input = { conversation_id: roomId, client_id: randomUUID(), revision, text };
+      const claim = await claimTurn(context, input, text);
+      if (claim.kind !== "new") throw Error("Expected new checkout turn");
+      return { input, turn: claim.turn };
+    };
+    const expire = (id: string) => db.update(turns).set({ leaseUntil: sql`clock_timestamp() - interval '1 second'` }).where(eq(turns.id, id));
+    const reviewTurn = await start("Review my order", 0);
+    await recordControl(context, reviewTurn.turn, { action: "preview", ref: null, cartVersion: cart.version, hard: {} });
+    const preview = await previewOrder(db, principal, { expected_version: cart.version, filters: {} });
+    const id = await genieReviewId(owner, preview.confirmation_id);
+    await expire(reviewTurn.turn.id);
+    const resumed = await getConversation(context, roomId);
+    expect(resumed.turns.at(-1)?.result?.review_id).toBe(id);
+    expect(await count(ownerId)).toBe(0);
+    const decisionTurn = await start("yes", resumed.revision);
+    await recordControl(context, decisionTurn.turn, { action: "decide", ref: id, cartVersion: cart.version, hard: {} });
+    await approve(owner, id, 1);
+    const credential = (await issuePlacementCredential(db, ownerId, sessionId, id))!;
+    const scoped = (await resolveDiscoveryPrincipal(db, credential.token))!;
+    const result = await placeOrder(db, scoped, { confirmation_id: preview.confirmation_id });
+    if (!result.order) throw Error("Expected receipt");
+    await expire(decisionTurn.turn.id);
+    const after = { ...context, cartVersion: cart.version + 1 };
+    const saved = await getConversation(after, roomId);
+    expect(saved.state).toMatchObject({ lastOrderId: result.order.order_id, reviewId: null });
+    expect(saved.turns.at(-1)?.assistant_text).toContain("was placed");
+    expect((await claimTurn(after, decisionTurn.input, "yes")).kind).toBe("replay");
+    expect(await count(ownerId)).toBe(1);
+  });
 
   it("places one evaluation order at ₹2,000 under a race and reconciles the consumed ID", async () => {
     const { db } = connection;

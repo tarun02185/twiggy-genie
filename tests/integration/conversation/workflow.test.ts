@@ -36,6 +36,10 @@ describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
       const active = await owner.read();
       const turn = active.turns.at(-1)!;
       expect(turn.status).toBe("running");
+      expect(turn.tool_summary).toEqual([
+        { name: "add_to_cart", phase: "start" },
+        expect.objectContaining({ name: "add_to_cart", phase: "end", code: "UNAVAILABLE" }),
+      ]);
       expect((await http.post("/api/chat", request, owner.bearer)).status).toBe(409);
       await getDatabase().update(turns).set({ leaseUntil: sql`clock_timestamp() - interval '1 second'` }).where(eq(turns.id, turn.id));
       const resumed = await owner.read();

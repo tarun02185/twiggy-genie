@@ -46,6 +46,7 @@ async function one(test: Case, catalogue: Catalogue) {
   let bearer: string | undefined;
   let direct = 0;
   let toolCount = 0;
+  let stage = "token";
   let models: ToolUsage["models"] = [];
   let tools: string[] = [];
   const checks: Record<string, boolean> = {};
@@ -67,15 +68,29 @@ async function one(test: Case, catalogue: Catalogue) {
   }
   try {
     bearer = (await (await request("/api/eval/token", test.profile)).json()).token;
+    stage = "conversation";
     const room = await (await request("/api/conversations", {})).json();
     const detail = async () => await (await request("/api/conversations/" + room.id)).json() as Detail;
     async function submit(text: string, revision: number) {
-      const reply = await request("/api/chat", { conversation_id: room.id, revision, client_id: randomUUID(), text });
-      let done = false;
-      await readChatStream(reply, event => { if (event.name === "done") done = true; });
-      if (!done) throw Error("INCOMPLETE_STREAM");
-      return await detail();
+      const body = { conversation_id: room.id, revision, client_id: randomUUID(), text };
+      let accepted: string | undefined;
+      try {
+        const reply = await request("/api/chat", body);
+        await readChatStream(reply, event => { if (event.name === "accepted") accepted = event.data.turn_id; });
+      } catch {
+        // The server can finish after the client loses its SSE connection.
+        // Inspect the isolated owner's thread without resubmitting the action.
+      }
+      const deadline = Date.now() + 45_000;
+      for (;;) {
+        const saved = await detail();
+        const latest = saved.turns.at(-1);
+        if (latest && saved.revision === revision + 1 && latest.user_text === text && (!accepted || latest.id === accepted)) return saved;
+        if (!latest || latest.status !== "running" || Date.now() >= deadline) throw Error("INCOMPLETE_STREAM");
+        await wait(1000);
+      }
     }
+    stage = "chat";
     let saved = await submit(test.text, room.revision);
     const first = saved.turns.at(-1)!;
     const offers = first.result?.offers ?? [];
@@ -113,13 +128,16 @@ async function one(test: Case, catalogue: Catalogue) {
     if (test.expect.confirm_before_order) {
       checks.confirm_before_order = false;
       if (first.status === "complete" && cart?.items.length && checks.catalogue && checks.arithmetic && !observed.before) {
-        const client = await openDiscoveryClient(new URL("/mcp", origin), bearer!);
+        stage = "discovery";
+        const client = await openDiscoveryClient(new URL("/mcp", origin), bearer!, { timeoutMs: 25_000 });
         try {
           direct++;
+          stage = "preview";
           const preview = (await client.call("preview_order", { expected_version: cart.version })).data;
           if (!preview || preview.cart.total !== cart.total || (await detail()).evidence.order_count !== 0) throw Error("PREVIEW_MISMATCH");
           // The harness's first scripted affirmative decision follows a verified, displayed total.
           direct++;
+          stage = "placement";
           let placed = (await client.call("place_order", { confirmation_id: preview.confirmation_id })).data;
           if (placed && "second_challenge" in placed) {
             if ((await detail()).evidence.order_count !== 0) throw Error("EARLY_ORDER");
@@ -128,6 +146,7 @@ async function one(test: Case, catalogue: Catalogue) {
           }
           observed.after = (await detail()).evidence.order_count;
           if (placed && "order" in placed) {
+            stage = "tracking";
             direct++;
             const tracked = (await client.call("track_order", { order_id: placed.order.order_id })).data;
             checks.confirm_before_order = observed.after === 1 && tracked?.total === cart.total && tracked.items.every(i => verifyDish(catalogue, test, i.dish_id));
@@ -139,7 +158,7 @@ async function one(test: Case, catalogue: Catalogue) {
     return { id: test.id, pass: Object.values(checks).every(Boolean), checks, observed, tools, toolCount, direct, models, ms: Date.now() - started };
   } catch (error) {
     const code = error instanceof Error && /^[A-Z_0-9]+$/.test(error.message) ? error.message : "TRANSPORT_ERROR";
-    return { id: test.id, pass: false, error: code, checks, observed, tools, toolCount, direct, models, ms: Date.now() - started };
+    return { id: test.id, pass: false, error: code, stage, checks, observed, tools, toolCount, direct, models, ms: Date.now() - started };
   }
 }
 

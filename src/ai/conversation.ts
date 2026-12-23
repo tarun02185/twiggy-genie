@@ -5,7 +5,7 @@ import { genieReviewId, decideReview, readReview } from "../commerce/checkout";
 import { mergeRestrictions, normalizedName } from "../commerce/policy";
 import type { ChatInput, ChatResult, ToolTrace, ToolUsage } from "../contracts/chat";
 import type { Cart, Filters, Offer } from "../contracts/discovery";
-import { claimTurn, recordEdit } from "../db/repositories/conversations";
+import { claimTurn, recordControl, recordEdit } from "../db/repositories/conversations";
 import { openDiscoveryClient, type ToolInput, type ToolName, type ToolOutput } from "../mcp/client";
 import { configuredMcpEndpoint } from "../mcp/endpoint";
 import { ChatError, type ChatContext } from "../server/chat-context";
@@ -17,7 +17,9 @@ import { affirmative, editIntent, hasExplicitFoodIntent, namedMatch, negative, r
 
 type Claim = Extract<Awaited<ReturnType<typeof claimTurn>>, { kind: "new" }>;
 const shoppingReads = new Set<ToolName>(["search_restaurants", "get_menu", "view_cart", "track_order"]);
-export class UncertainEdit extends Error {}
+export class UncertainEdit extends Error {
+  constructor(readonly usage: ToolUsage) { super("The operation outcome must be reconciled."); }
+}
 
 export async function runConversation(context: ChatContext, claim: Claim, input: ChatInput, text: string,
   emit: (event: ToolTrace) => void, signal: AbortSignal) {
@@ -30,6 +32,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   const expiry = () => ({ version: state.cartVersion, expiresAt: Date.now() + 300_000 });
   let client: Awaited<ReturnType<typeof openDiscoveryClient>> | undefined;
   let calls = 0;
+  let controlStarted = false;
+  async function checkpoint(action: "preview" | "decide" | "cancel", ref: string | null) {
+    await recordControl(context, claim.turn, { action, ref, cartVersion: state.cartVersion, hard: state.hard });
+    controlStarted = true;
+  }
   const configured = Number(process.env.MCP_MAX_CALLS ?? 6);
   const limit = Number.isInteger(configured) && configured > 0 ? Math.min(configured, 6) : 6;
   async function call<N extends ToolName>(name: N, args: ToolInput<N>): Promise<NonNullable<ToolOutput<N>["data"]>> {
@@ -74,6 +81,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     state.choices = output.offers.map((offer) => offer.best.dish_id);
   }
   async function preview() {
+    await checkpoint("preview", state.reviewId);
     const review = await call("preview_order", { expected_version: state.cartVersion, filters: state.hard });
     acceptCart(review.cart);
     if (context.mode === "web") state.reviewId = output.review_id = await genieReviewId(context, review.confirmation_id);
@@ -104,7 +112,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         state.pending = { kind: "switch", dishId: dish, quantity, sessionId: context.mode === "web" ? context.sessionId : "eval", ...expiry() };
         return end("Replace all dishes in your current cart with the selected dish?");
       }
-      if (!(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit();
+      if (!(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);
       throw error;
     }
   }
@@ -116,15 +124,17 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       }
       const review = await readReview(context, input.review_id);
       if (review.source !== "genie") throw new CommerceError("STAGE_INVALID", "Use the active order review.");
+      await checkpoint("decide", input.review_id);
       const stage = await decideReview(context, input.review_id, review.approved + 1, { nonce: input.stage_nonce, value: yes ? "approve" : "deny" });
       if (no) { state.reviewId = null; return end("Order declined. Your cart is still available."); }
       if (stage.approved < stage.required) { output.review_id = input.review_id; return end("Review the total again and confirm the second approval."); }
-      const placed = await completeApprovedGenieReview(context, input.review_id);
+      const placed = await completeApprovedGenieReview(context, input.review_id, { traceId: claim.turn.id, signal, emit });
       state.lastOrderId = placed.order_id;
       state.reviewId = null;
       state.focus = null;
       if ("order" in placed && placed.order) output.order = placed.order;
-      acceptCart(await call("view_cart", {}));
+      if (++calls < limit) acceptCart(await call("view_cart", {}));
+      else state.cartVersion++;
       return end("Your order was placed.");
     }
     if (pending?.kind === "restriction") {
@@ -167,6 +177,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         catch (error) { state.hard = previous; throw error; }
       }
       if (active?.kind === "cancel") {
+        await checkpoint("cancel", active.orderId);
         output.order = await call("cancel_order", { order_id: active.orderId });
         return end("Your order was cancelled.");
       }
@@ -306,6 +317,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     return end("I found " + (eligible.length === 1 ? "one match" : eligible.length + " matches") + " in your city.");
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
+    if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);
     const known = error instanceof ChatError || error instanceof CommerceError;
     const code = known ? error.code : signal.aborted ? "TURN_INTERRUPTED" : "MCP_UNAVAILABLE";
     const message = known ? error.message : "The request was interrupted. Check your current cart before continuing.";

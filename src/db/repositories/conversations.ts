@@ -9,7 +9,7 @@ import {
 } from "../../contracts/chat";
 import { ChatError, type ChatContext } from "../../server/chat-context";
 import type { Database } from "../client";
-import { carts, conversations, orders, profiles, receipts, turns } from "../schema";
+import { carts, conversations, orders, previews, profiles, receipts, turns } from "../schema";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type ConversationRow = typeof conversations.$inferSelect;
@@ -27,12 +27,26 @@ export const swapLookup = z.strictObject({
   operation: z.literal("find_replacement"), source: dishIdSchema, lessSpicy: z.boolean(),
   expectedVersion: z.number().int().nonnegative(),
 });
+const controlPlan = z.strictObject({
+  action: z.enum(["preview", "decide", "cancel"]), ref: z.uuid().nullable(),
+  cartVersion: z.number().int().nonnegative(), hard: filtersSchema.omit({ query: true }),
+});
 export const editPlan = z.strictObject({
   operation: z.enum(["add_to_cart", "update_cart_item", "remove_from_cart", "swap_cart_item"]),
   focus: dishIdSchema.nullable(), hard: filtersSchema.omit({ query: true }),
   expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(), lessSpicy: z.boolean().optional(),
   profileRevision: z.number().int().nonnegative().optional(),
+  control: controlPlan.optional(),
 });
+
+export async function recordControl(context: ChatContext, turn: TurnRow, input: z.input<typeof controlPlan>) {
+  const control = controlPlan.parse(input);
+  const [saved] = await context.db.update(turns).set({
+    plan: sql`coalesce(${turns.plan}, '{}'::jsonb) || ${JSON.stringify({ control })}::jsonb`,
+  }).where(and(turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
+    gt(turns.leaseUntil, sql`clock_timestamp()`), sql`(${turns.plan}->'control') IS NULL`)).returning({ id: turns.id });
+  if (!saved) throw new ChatError(409, "STALE_CONVERSATION", "Reload the conversation to check your order.");
+}
 
 export async function recordEdit(context: ChatContext, turn: TurnRow, input: z.input<typeof editPlan> | z.input<typeof swapLookup>) {
   const plan = input.operation === "find_replacement" ? swapLookup.parse(input)
@@ -49,6 +63,12 @@ export function initialState(context: Pick<ChatContext, "profileRevision" | "car
     schemaVersion: 1, profileRevision: context.profileRevision, cartVersion: context.cartVersion,
     hard: {}, soft: {}, choices: [], focus: null, pending: null, reviewId: null, lastOrderId: null, locale: "en",
   };
+}
+
+export async function saveUncertainAttempt(context: ChatContext, turn: TurnRow, tools: ToolTrace[], usage: ToolUsage) {
+  await context.db.update(turns).set({ toolSummary: toolTrace.array().parse(tools), usage: toolUsage.parse(usage) })
+    .where(and(turnScope(context.ownerId, turn.conversationId), eq(turns.id, turn.id), eq(turns.status, "running"),
+      gt(turns.leaseUntil, sql`clock_timestamp()`)));
 }
 
 function currentState(context: ChatContext, state: unknown): ConversationState {
@@ -78,21 +98,50 @@ async function ownedRoom(tx: Transaction, ownerId: string, id: string): Promise<
   if (!expired) return room;
   const state = conversationState.parse(room.state);
   const plan = editPlan.safeParse(expired.plan);
+  const control = z.object({ control: controlPlan }).safeParse(expired.plan).data?.control;
   const [receipt] = plan.success ? await tx.select().from(receipts).where(and(
     eq(receipts.ownerId, ownerId), eq(receipts.requestId, plan.data.requestId), eq(receipts.operation, plan.data.operation),
   )) : [];
   const cart = receipt && cartSchema.parse(receipt.result);
-  const assistantText = cart ? "Your cart edit was saved before the reply was interrupted. Check your cart to continue."
+  let assistantText = cart ? "Your cart edit was saved before the reply was interrupted. Check your cart to continue."
     : interrupted.error!.message;
+  const output: ChatResult = cart ? { offers: [], cart, error: null } : { ...interrupted };
+  if (control) {
+    const reviewId = control.action === "preview" ? state.reviewId : control.action === "decide" ? control.ref : null;
+    const [review] = reviewId ? await tx.select({ id: previews.id, status: previews.status }).from(previews).where(and(
+      eq(previews.ownerId, ownerId), eq(previews.id, reviewId), eq(previews.conversationId, id),
+    )) : [];
+    if (review?.status === "consumed") {
+      const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.ownerId, ownerId), eq(orders.previewId, review.id)));
+      if (order) {
+        state.lastOrderId = order.id;
+        state.reviewId = null;
+        output.error = null;
+        assistantText = "Your order was placed. Open its receipt to track it.";
+      }
+    } else if (review?.status === "open" && state.reviewId === review.id) {
+      output.review_id = review.id;
+      output.error = null;
+      assistantText = "Your order review is available. Check its current approval stage before continuing.";
+    } else if (review?.status === "denied") {
+      state.reviewId = null;
+      output.error = null;
+      assistantText = "Your order was declined. Your cart is still available.";
+    } else if (control.action === "cancel" && control.ref) {
+      const [order] = await tx.select({ at: orders.cancelledAt }).from(orders).where(and(eq(orders.ownerId, ownerId), eq(orders.id, control.ref)));
+      if (order?.at) { output.error = null; assistantText = "Your order was cancelled."; }
+    }
+  }
   await tx.update(turns).set({
     status: "interrupted", leaseUntil: null, finishedAt: sql`clock_timestamp()`, assistantText,
-    result: cart ? { offers: [], cart, error: null } : interrupted,
+    result: output,
   }).where(eq(turns.id, expired.id));
   const [updated] = await tx.update(conversations).set({
     revision: room.revision + 1,
     state: { ...state, pending: state.pending?.kind === "restriction" ? state.pending : null,
+      ...(control && { hard: mergeRestrictions(state.hard, control.hard) }),
       ...(plan.success && { hard: cart ? plan.data.hard : mergeRestrictions(state.hard, plan.data.hard) }),
-      ...(cart && plan.success && { cartVersion: cart.version, focus: plan.data.focus, choices: [] }) },
+      ...(cart && plan.success && cart.version >= state.cartVersion && { cartVersion: cart.version, focus: plan.data.focus, choices: [] }) },
     updatedAt: sql`clock_timestamp()`,
   }).where(roomScope(ownerId, id)).returning();
   return updated;
