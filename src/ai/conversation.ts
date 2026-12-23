@@ -501,6 +501,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       else state.cartVersion++;
       return end("Your order is placed. You can track it from the receipt.");
     }
+    if (pending?.kind === "restriction" && escapeIntent.test(text)) {
+      // Leaving the question stores nothing, so no restriction is weakened.
+      state.pending = null;
+      return end("Okay, I've dropped that request. If you avoid an ingredient, tell me which one and I'll filter for it.");
+    }
     if (pending?.kind === "restriction") {
       const allergyQuestion = /avoid/i.test(pending.question);
       if (allergyQuestion && /^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text)) {
