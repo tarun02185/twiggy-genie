@@ -102,7 +102,7 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
       const cart = async (action: string, args: object = {}) => (await (await fetch(server.origin + "/api/cart/action", {
         method: "POST", headers: headers(cookie), body: JSON.stringify({ conversation_id: id, client_id: randomUUID(), action, args }),
       })).json()) as { ok: boolean; data?: { version: number; items: { dish_id: string; quantity: number }[]; total: number; limit_inr: number | null }; error?: { code: string } };
-      return { id, cookie, read, send, cart };
+      return { id, cookie, email, read, send, cart };
     },
   };
 }

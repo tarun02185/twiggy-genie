@@ -8,13 +8,20 @@ import { normalizedName } from "./policy";
 //   1. exact name match for the query
 //   2. where the query matched: dish name before restaurant or cuisine name
 //   3. distance from the soft preferences (spice band, preferred cuisine)
-//   4. dish rating, restaurant rating, ETA, price, dish ID
+//   4. explicitly named meal fit (high, medium, low) for dish searches, when supplied
+//   5. dish rating, restaurant rating, ETA, price, dish ID
 //
 // A high rating therefore never outranks a dish that is closer to what the
-// customer asked for. Future signals (past favourites, time of day) can be
-// added as extra preference terms without changing callers.
+// customer asked for. Personalized Genie ordering (recommend.ts) keeps keys 1-3
+// as relevance groups and scores only within them.
 
-export type RankedOffer = { offer: Offer; exact: boolean; tier: number; gap: number };
+export type RankedOffer = {
+  offer: Offer; exact: boolean; tier: number; gap: number;
+  /** Named meal fit rank (0 high, 1 medium, 2 low); absent means no named meal. */
+  meal?: number;
+  /** Explicit relevance group for diversity; defaults to the match and preference keys. */
+  group?: string;
+};
 
 const cuisineWeight = 2;
 
@@ -63,6 +70,7 @@ export function compareRanked(left: RankedOffer, right: RankedOffer) {
   return Number(right.exact) - Number(left.exact)
     || left.tier - right.tier
     || left.gap - right.gap
+    || (left.meal ?? 0) - (right.meal ?? 0)
     || right.offer.best.rating - left.offer.best.rating
     || right.offer.restaurant.rating - left.offer.restaurant.rating
     || left.offer.best.eta - right.offer.best.eta
@@ -82,14 +90,17 @@ export function baseDishName(name: string) {
  * the existing order inside each round. Repeats of a dish name already shown are
  * deferred within their round. Nothing moves above a closer match or is dropped.
  */
-export function diversify(ranked: RankedOffer[], options: { restaurants?: boolean } = {}): RankedOffer[] {
+const groupOf = (entry: RankedOffer) => entry.group ?? `${entry.exact}|${entry.tier}|${entry.gap}|${entry.meal ?? 0}`;
+
+export function diversify(ranked: RankedOffer[], options: { restaurants?: boolean; base?: (name: string) => string } = {}): RankedOffer[] {
   const output: RankedOffer[] = [];
   const seen = new Set<string>();
+  const baseOf = options.base ?? baseDishName;
   let index = 0;
   while (index < ranked.length) {
-    const head = ranked[index];
+    const head = groupOf(ranked[index]);
     let end = index;
-    while (end < ranked.length && ranked[end].exact === head.exact && ranked[end].tier === head.tier && ranked[end].gap === head.gap) end++;
+    while (end < ranked.length && groupOf(ranked[end]) === head) end++;
     const counts = new Map<string, number>();
     const rounds: RankedOffer[][] = [];
     for (const entry of ranked.slice(index, end)) {
@@ -102,7 +113,7 @@ export function diversify(ranked: RankedOffer[], options: { restaurants?: boolea
       const fresh: RankedOffer[] = [];
       const repeats: RankedOffer[] = [];
       for (const entry of round) {
-        const key = baseDishName(entry.offer.best.name);
+        const key = baseOf(entry.offer.best.name);
         if (seen.has(key)) repeats.push(entry);
         else { seen.add(key); fresh.push(entry); }
       }

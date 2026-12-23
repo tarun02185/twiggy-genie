@@ -29,6 +29,12 @@ export const preferencesSchema = z.strictObject({
   cuisine: z.string().trim().min(1).max(40).optional(),
 });
 
+// Search only: an explicitly named meal orders otherwise comparable dish matches
+// (high, then medium, then low fit). It never filters, widens eligibility or
+// enables personalization. Menus and write tools do not accept it.
+export const mealSchema = z.enum(["breakfast", "lunch", "snack", "dinner"]);
+export const searchPreferencesSchema = preferencesSchema.extend({ meal: mealSchema.optional() });
+
 const page = {
   filters: filtersSchema.default({}),
   prefer: preferencesSchema.optional(),
@@ -38,7 +44,7 @@ const page = {
 
 // "restaurant" (default) returns the best dish of each restaurant. "dish" returns every
 // eligible dish across restaurants, ranked, with restaurant variety among equal matches.
-export const searchInput = z.strictObject({ ...page, group: z.enum(["restaurant", "dish"]).optional() });
+export const searchInput = z.strictObject({ ...page, prefer: searchPreferencesSchema.optional(), group: z.enum(["restaurant", "dish"]).optional() });
 export const menuInput = z.strictObject({ restaurant_id: restaurantIdSchema, ...page, include_unavailable: z.boolean().optional() });
 export const viewInput = z.strictObject({});
 
@@ -112,4 +118,5 @@ export type Restaurant = z.output<typeof restaurantSchema>;
 export type Dish = z.output<typeof dishSchema>;
 export type Cart = z.output<typeof cartSchema>;
 export type Preferences = z.output<typeof preferencesSchema>;
+export type SearchPreferences = z.output<typeof searchPreferencesSchema>;
 export type UnavailableDish = z.output<typeof unavailableDishSchema>;

@@ -3,13 +3,21 @@ import { discoveryTools, type DiscoveryTool } from "../contracts/discovery";
 import { cartTools, type CartTool } from "../contracts/cart";
 import { checkoutTools } from "../contracts/checkout";
 import { orderTools } from "../contracts/orders";
-import { getMenu, searchRestaurants } from "../commerce/discovery";
+import { getMenu, rankedSearch, type Personalization } from "../commerce/discovery";
+import { mealAt } from "../commerce/dish-map";
+import type { Reason } from "../commerce/recommend";
+import { loadDeliveredHistory } from "../memory/history";
+import { buildTaste } from "../memory/taste";
+import { recommendationSettings } from "../server/recommendations";
 import { mutateCart, viewCart } from "../commerce/cart";
 import { CommerceError } from "../commerce/error";
 import { placeOrder, previewOrder } from "../commerce/checkout";
 import { cancelOrder, trackOrder } from "../commerce/orders";
 import type { Database } from "../db/client";
 import type { McpPrincipal } from "../server/credentials";
+
+/** Private Genie explanation entries in the top-level tool result metadata. */
+export const reasonsKey = "twiggy.genie/reasons";
 
 async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTools | keyof typeof orderTools, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
   const started = Date.now();
@@ -29,6 +37,27 @@ async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTool
   return { structuredContent: content, content: [{ type: "text", text: JSON.stringify(content) }], isError: code !== "OK" };
 }
 
+/**
+ * The ranking path for a verified principal. Only a standard signed-in Genie credential
+ * gets personalization, only for dish searches and only with a recommendation feature on.
+ * Personal and evaluation tokens never read history or the meal clock.
+ */
+async function personalizationFor(db: Database, principal: McpPrincipal, group: string | undefined, traceId: string): Promise<Personalization | undefined> {
+  if (principal.kind !== "genie" || principal.scope !== "standard" || group !== "dish") return undefined;
+  const settings = recommendationSettings();
+  if (!settings.memory && !settings.time) return undefined;
+  let taste = null;
+  if (settings.memory) {
+    try {
+      taste = buildTaste(await loadDeliveredHistory(db, principal.ownerId));
+    } catch {
+      // A history outage removes behavioural signals only; eligibility is unaffected.
+      if (process.env.NODE_ENV !== "test") console.info(JSON.stringify({ trace_id: traceId, tool: "search_restaurants", history: "unavailable" }));
+    }
+  }
+  return { taste, clockMeal: settings.time ? mealAt(settings.now) : null };
+}
+
 export function createDiscoveryServer(db: Database, principal: McpPrincipal, traceId: string): McpServer {
   const { ownerId } = principal;
   const server = new McpServer({ name: "twiggy-genie", version: "0.1.0" }, { logger: {} });
@@ -39,25 +68,34 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   };
 
   server.registerTool("search_restaurants", {
-    description: "Find open restaurants with a dish matching the current user's dietary needs and filters. Set group to \"dish\" to list every eligible dish across restaurants instead of one per restaurant.",
+    description: "Find open restaurants with a dish matching the current user's dietary needs and filters. Set group to \"dish\" to list every eligible dish across restaurants instead of one per restaurant. prefer.meal orders comparable dish matches for a named meal.",
     inputSchema: discoveryTools.search_restaurants.input,
     outputSchema: discoveryTools.search_restaurants.output,
     annotations: readOnly,
-  }, (args) => result("search_restaurants", traceId, () => searchRestaurants(db, ownerId, args)));
+  }, async (args) => {
+    let reasons: Map<string, Reason> | undefined;
+    const response = await result("search_restaurants", traceId, () => standard(async () => {
+      const found = await rankedSearch(db, ownerId, args, await personalizationFor(db, principal, args.group, traceId));
+      reasons = found.reasons;
+      return found.data;
+    }));
+    if (!response.isError && reasons?.size) response._meta = { [reasonsKey]: Object.fromEntries(reasons) };
+    return response;
+  });
 
   server.registerTool("get_menu", {
     description: "List eligible dishes at a specific restaurant in the current user's city.",
     inputSchema: discoveryTools.get_menu.input,
     outputSchema: discoveryTools.get_menu.output,
     annotations: readOnly,
-  }, (args) => result("get_menu", traceId, () => getMenu(db, ownerId, args, traceId)));
+  }, (args) => result("get_menu", traceId, () => standard(() => getMenu(db, ownerId, args, traceId))));
 
   server.registerTool("view_cart", {
     description: "View the current user's cart and effective budget.",
     inputSchema: discoveryTools.view_cart.input,
     outputSchema: discoveryTools.view_cart.output,
     annotations: readOnly,
-  }, () => result("view_cart", traceId, () => viewCart(db, ownerId, principal.kind === "genie" ? principal.conversationId : null)));
+  }, () => result("view_cart", traceId, () => standard(() => viewCart(db, ownerId, principal.kind === "genie" ? principal.conversationId : null))));
   const writes = { readOnlyHint: false, openWorldHint: false, destructiveHint: true };
   server.registerTool("add_to_cart", {
     description: "Add units of a dish, optionally with additional_items from the same restaurant in one all-or-nothing change. Only set replace_cart after the user approves replacing a different restaurant's cart.",

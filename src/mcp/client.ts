@@ -73,13 +73,20 @@ export async function openDiscoveryClient(
 }
 
 function connected(client: Client, options: { signal?: AbortSignal; timeoutMs?: number }) {
+  async function detailed<Name extends ToolName>(name: Name, args: ToolInput<Name>) {
+    const input = tools[name].input.parse(args);
+    const result = await client.callTool({ name, arguments: input }, { timeout: options.timeoutMs ?? 7_000, signal: options.signal });
+    // The top-level result metadata is returned separately and unvalidated; only a
+    // trusted server-side adapter may read it, and it never reaches the model.
+    const meta: unknown = result._meta;
+    return { output: tools[name].output.parse(result.structuredContent) as ToolOutput<Name>, meta };
+  }
   return {
     era: client.getProtocolEra(),
     async call<Name extends ToolName>(name: Name, args: ToolInput<Name>): Promise<ToolOutput<Name>> {
-      const input = tools[name].input.parse(args);
-      const result = await client.callTool({ name, arguments: input }, { timeout: options.timeoutMs ?? 7_000, signal: options.signal });
-      return tools[name].output.parse(result.structuredContent) as ToolOutput<Name>;
+      return (await detailed(name, args)).output;
     },
+    detailed,
     close: () => client.close(),
   };
 }
