@@ -19,14 +19,15 @@ export async function DiscoveryPage({ id }: { id?: string }) {
   const context = await getChatContext(new Request(authOrigin(), { headers: requestHeaders }));
   const { conversations } = await listConversations(context);
   if (!id && conversations[0]) redirect(`/genie/${conversations[0].id}`);
-  if (!id) return <DiscoveryWorkspace city={account.profile.city} initial={null} threads={conversations} />;
+  const profile = { city: account.profile.city, diet: account.profile.diet, allergens: account.profile.allergens, budget: account.profile.budget };
+  if (!id) return <DiscoveryWorkspace profile={profile} initial={null} threads={conversations} />;
 
   const parsed = z.uuid().safeParse(id);
   const detail = parsed.success ? await getConversation(context, parsed.data).catch((error: unknown) => {
     if (!(error instanceof ChatError) || error.status !== 404) throw error;
     return null;
   }) : null;
-  if (detail) return <DiscoveryWorkspace key={id} city={account.profile.city} initial={detail} threads={conversations} />;
+  if (detail) return <DiscoveryWorkspace key={id} profile={profile} initial={detail} threads={conversations} />;
   return (
     <AccountFrame title="Conversation unavailable">
       <Link className="mt-4 inline-flex min-h-11 items-center text-primary underline" href="/genie">Return to Genie</Link>

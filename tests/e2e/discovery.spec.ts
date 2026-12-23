@@ -62,20 +62,21 @@ test("discovery streams real MCP results and reloads only the owner's conversati
     expect(events).toContain("event: done");
     expect(events).not.toContain("tg_genie_");
     expect(events).not.toContain(publicTestAddress);
-    await expect(page.getByRole("list", { name: "Matching dishes" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Matching dishes" }).first()).toBeVisible();
     await expect(page.getByText("Your cart is empty.")).toBeVisible();
     const path = new URL(page.url()).pathname;
     expect(path).toMatch(/\/genie\/[0-9a-f-]+$/);
 
     await page.reload();
     await expect(page.getByText("Show vegetarian dosas in Bengaluru")).toBeVisible();
-    await expect(page.getByRole("list", { name: "Matching dishes" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Matching dishes" }).first()).toBeVisible();
     if (!live) {
-      const fixture = page.getByRole("list", { name: "Matching dishes" }).getByRole("listitem")
+      const fixture = page.getByRole("list", { name: "Matching dishes" }).first().getByRole("listitem")
         .filter({ hasText: "Browser Test Dosa House" });
       await fixture.getByRole("button", { name: "View menu" }).click();
-      const menu = page.getByRole("list", { name: "Matching dishes" }).last();
-      await expect(page.getByText("Matching dishes from Browser Test Dosa House.")).toBeVisible();
+      const menu = page.getByRole("list", { name: "Menu dishes" }).last();
+      await expect(page.getByText(/^Browser Test Dosa House has one dish, and it fits/)).toBeVisible();
+      await expect(menu.getByText("1", { exact: true })).toBeVisible();
       await menu.getByRole("button", { name: "Add to cart" }).click();
       await expect(page.getByText("1 × Vegetable Dosa")).toBeVisible();
       await page.getByRole("button", { name: "Increase Vegetable Dosa quantity" }).click();

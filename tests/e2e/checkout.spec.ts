@@ -76,7 +76,7 @@ test.describe("checkout over Browser and independent MCP", () => {
     }
     await send("Show dosa options");
     await page.getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
-    await expect(page.getByText(`Matching dishes from ${shop}.`)).toBeVisible();
+    await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
     await send("I'll take the first one");
     await expect(page.getByText(`1 × ${dish}`, { exact: true })).toBeVisible();
     await page.reload();
@@ -85,10 +85,11 @@ test.describe("checkout over Browser and independent MCP", () => {
     await send("Show dosa options within 250");
     await send("Review my order");
     await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
+    // An explicit revision is the customer's authorization. It updates the cart cap and retires the open review.
     await send("Raise the budget to 350");
-    await expect(page.getByText("Change the conversation budget from ₹250 to ₹350?")).toBeVisible();
-    await send("yes");
-    await expect(page.getByText("Budget ₹350", { exact: true })).toBeVisible();
+    await expect(page.getByText(/^Your budget for this order is now ₹350\./)).toBeVisible();
+    await expect(page.getByText(/^Budget ₹350 · set in this chat/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve ₹200" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Track order", exact: true })).toHaveCount(0);
     await send("Review my order");
     await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
@@ -103,8 +104,8 @@ test.describe("checkout over Browser and independent MCP", () => {
     await page.getByRole("textbox", { name: "Message Genie" }).fill("Show vegetarian dosas");
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
-    await expect(page.getByText(`Matching dishes from ${shop}.`)).toBeVisible();
-    await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
+    await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
+    await page.getByRole("list", { name: "Menu dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
     await expect(page.getByText(`1 × ${dish}`)).toBeVisible();
     await page.getByRole("button", { name: `Increase ${dish} quantity` }).click();
     await expect(page.getByText(`2 × ${dish}`)).toBeVisible();

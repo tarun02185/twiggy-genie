@@ -1,0 +1,127 @@
+import { randomUUID } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+import { eq, inArray } from "drizzle-orm";
+import { createDatabase } from "../../src/db/client";
+import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
+import { testDatabaseUrl } from "../integration/database";
+
+// Reserved fixture IDs: one Chennai restaurant with fourteen vegetarian dishes
+// and one non-vegetarian dish, so lists page, replacements exist and the full
+// menu has an unavailable item, without depending on the private dataset.
+const shopId = "R983";
+const shop = "Browser Carousel Kitchen";
+const ids = Array.from({ length: 15 }, (_, index) => `D98${String(30 + index)}`);
+const emails: string[] = [];
+
+async function register(page: Page, origin: string) {
+  const email = `carousel-${randomUUID()}@example.com`;
+  emails.push(email);
+  const headers = { Origin: origin };
+  expect((await page.request.post("/api/auth/sign-up/email", { headers, data: { name: "Carousel Test", email, password: randomUUID() } })).status()).toBe(200);
+  expect((await page.request.put("/api/profile", { headers, data: { city: "Chennai", address: "Carousel Test Road", diet: "veg", allergens: [], budget: null } })).status()).toBe(200);
+}
+
+test.describe("grounded carousel, replacement mode and recovery", () => {
+  test.skip(!testDatabaseUrl || process.env.TWIGGY_LIVE_BROWSER === "1", "Uses the isolated PostgreSQL fixture.");
+  test.setTimeout(150_000);
+
+  test.beforeAll(async () => {
+    const { db, pool } = createDatabase(testDatabaseUrl!);
+    try {
+      await db.insert(restaurants).values({ id: shopId, name: shop, city: "Chennai", cuisine: "South Indian", description: "",
+        lat: 13.05, lng: 80.25, rating: 4.9, isOpen: true, openHours: "", priceBand: 1 }).onConflictDoNothing();
+      await db.insert(dishes).values(ids.map((id, index) => ({
+        id, restaurantId: shopId, name: index === 14 ? "Carousel Chicken Fry" : `Carousel Curry ${String.fromCharCode(65 + index)}`,
+        vegType: index === 14 ? "nonveg" as const : "veg" as const, jainFriendly: false, spiceLevel: index % 5, allergens: [],
+        pricePaise: (100 + index * 5) * 100, prepMinutes: 10, rating: 4.9 - index * 0.01,
+      }))).onConflictDoNothing();
+    } finally { await pool.end(); }
+  });
+
+  test.afterAll(async () => {
+    const { db, pool } = createDatabase(testDatabaseUrl!);
+    try {
+      for (const email of emails) {
+        const [owner] = await db.select({ id: profiles.id }).from(profiles).innerJoin(user, eq(profiles.authUserId, user.id)).where(eq(user.email, email));
+        if (owner) await db.delete(orders).where(eq(orders.ownerId, owner.id));
+        await db.delete(user).where(eq(user.email, email));
+      }
+      await db.delete(dishes).where(inArray(dishes.id, ids));
+      await db.delete(restaurants).where(eq(restaurants.id, shopId));
+    } finally { await pool.end(); }
+  });
+
+  test("numbers, pages, swaps and recovers without losing the cart", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await page.goto("/genie");
+    async function send(text: string) {
+      await page.getByLabel("Message Genie").fill(text);
+      const response = page.waitForResponse((r) => r.url().endsWith("/api/chat") && r.request().method() === "POST");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      expect(await (await response).text()).toContain("event: done");
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    }
+    const cart = page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) });
+
+    await send("Show me carousel curry");
+    const first = page.getByRole("list", { name: "Matching dishes" }).first();
+    await expect(first.getByRole("article", { name: /^Option 1: Carousel Curry/ })).toBeVisible();
+    expect(await first.getByRole("listitem").count()).toBeGreaterThan(3);
+
+    // Menu list: 14 of 15 dishes fit, ten shown, more continues the numbering.
+    await first.getByRole("button", { name: "View menu" }).first().click();
+    await expect(page.getByText(`${shop} has 15 dishes; 14 fit vegetarian.`)).toBeVisible();
+    await page.getByRole("button", { name: "Show more options" }).click();
+    await expect(page.getByRole("article", { name: /^Option 11: / })).toBeVisible();
+    await expect(page.getByRole("article", { name: /^Option 14: / })).toBeVisible();
+    const twelfth = (await page.getByRole("article", { name: /^Option 12: / }).getAttribute("aria-label"))!.replace(/^Option 12: /, "");
+
+    await send("add the 12th one");
+    await expect(cart.getByText(`1 × ${twelfth}`)).toBeVisible();
+
+    // Swap enters an explicit replacement mode; only the replacement carousel swaps.
+    await cart.getByRole("button", { name: "Swap", exact: true }).click();
+    await expect(page.getByText(`Replacing 1 × ${twelfth}`, { exact: false })).toBeVisible();
+    const replacements = page.getByRole("list", { name: "Replacement options" }).last();
+    await expect(replacements.getByRole("button", { name: "Swap to this" }).first()).toBeVisible();
+    await expect(first.getByRole("button", { name: "Add to cart" }).first()).toBeVisible();
+    const target = (await replacements.getByRole("article").first().getAttribute("aria-label"))!.replace(/^Option 1: /, "");
+    await replacements.getByRole("button", { name: "Swap to this" }).first().click();
+    await expect(cart.getByText(`1 × ${target}`)).toBeVisible();
+    await expect(page.getByText(`Replacing 1 ×`, { exact: false })).toHaveCount(0);
+
+    // Full menu drawer shows counts and why an item is unavailable.
+    await page.getByRole("button", { name: "Browse full menu" }).last().click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText("15 dishes · 14 fit vegetarian")).toBeVisible();
+    await expect(drawer.getByText("Non-vegetarian")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Budget recovery: the cart stays at one until the customer raises the limit.
+    await send("Keep it under 150");
+    await send("make it two");
+    await expect(page.getByRole("button", { name: /^Raise budget to ₹\d+ and continue$/ })).toBeVisible();
+    await expect(cart.getByText(`1 × ${target}`)).toBeVisible();
+    await page.getByRole("button", { name: /^Raise budget to ₹\d+ and continue$/ }).click();
+    await expect(cart.getByText(`2 × ${target}`)).toBeVisible();
+    await expect(cart.getByText(/set in this chat/)).toBeVisible();
+
+    // Selecting conversation text never pulls in the composer or the cart.
+    const reply = page.getByText(/^Done — |^Your budget for this order is now/).last();
+    const box = (await reply.boundingBox())!;
+    await page.mouse.move(box.x + 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 900, box.y + 900, { steps: 8 });
+    await page.mouse.up();
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected).not.toContain("Review order");
+    expect(selected).not.toContain("Chat text may be sent");
+
+    // Mobile: the carousel scrolls inside itself, the page never scrolls sideways.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(page.getByRole("list", { name: "Matching dishes" }).first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+});

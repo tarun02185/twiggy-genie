@@ -261,7 +261,6 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       ...(kind === "replacements" && state.replace && { replacing: { dish_id: state.replace.dishId, name: state.replace.name, quantity: state.replace.quantity } }),
     };
   }
-  const moreAction = (): ChatAction[] => state.list?.next_offset != null ? [{ kind: "more", label: "Show more options" }] : [];
 
   async function fetchPage(list: ActiveList, offset: number, size: number) {
     const filters: Filters = { ...state.hard, ...list.request.extra && mergeRestrictions(state.hard, list.request.extra), query: list.request.query };
@@ -410,7 +409,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const count = menu.matching ?? menu.dishes.length;
     return end("Here " + (count === 1 ? "is one " + kindWord + "option" : "are " + count + " " + kindWord + "options") + " for " + quantityOf(line.quantity, line.name) + spiceNote
       + " from " + menu.restaurant.name + ". Pick one to swap it in — I'll keep the quantity at " + countWord(line.quantity) + ". Your cart won't change until you choose.",
-      [{ kind: "cancel_replace", label: "Keep " + line.name.slice(0, 50) }, ...moreAction()]);
+      [{ kind: "cancel_replace", label: "Keep " + line.name.slice(0, 50) }]);
   }
 
   async function swapTo(source: string, replacement: ListItem | { id: string; name: string; restaurant_id?: string }, note = "") {
@@ -474,7 +473,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     showList("recommendations", offers, broadened ? { ...request, query: undefined } : request,
       { next_offset: found.next_offset, matching: found.matching, title: "Other restaurants" });
     return end("These are from other restaurants" + (broadened && name ? " (none had " + baseDishName(name) + ", so I widened the search)" : "")
-      + ". Adding one would start a new cart, and I'll ask before replacing what you have.", moreAction());
+      + ". Adding one would start a new cart, and I'll ask before replacing what you have.");
   }
 
   // ---- Main turn -----------------------------------------------------------------------
@@ -591,7 +590,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         if (!menu.dishes.length) return end("Nothing else at " + menu.restaurant.name + " fits in the " + rupees(room ?? 0) + " left in your budget. " + cartLine(cart));
         showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId: cart.restaurant_id, ...(room !== undefined && { extra: { max_price: Math.floor(room / then.quantity) } }) },
           { next_offset: menu.next_offset, matching: menu.matching, total: menu.total, title: "Dishes that fit your remaining budget at " + menu.restaurant.name });
-        return end("These dishes at " + menu.restaurant.name + " fit in the " + rupees(room ?? 0) + " left in your budget.", moreAction());
+        return end("These dishes at " + menu.restaurant.name + " fit in the " + rupees(room ?? 0) + " left in your budget.");
       }
       return end("Which dish would you like a cheaper option for?");
     }
@@ -616,7 +615,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId, prefer: preferenceFor(state.soft) },
         { next_offset: menu.next_offset, matching, total: menu.total, title: menu.restaurant.name + " menu" });
       const shown = menu.dishes.length < matching ? " Here are the first " + menu.dishes.length + "." : "";
-      return end(menu.restaurant.name + " has " + pluralize(menu.total ?? matching, "dish", "dishes") + "; " + countWord(matching) + " fit " + summary() + "." + shown, moreAction());
+      const total = menu.total ?? matching;
+      const fit = summary() || "your profile";
+      const lead = total === matching
+        ? (total === 1 ? menu.restaurant.name + " has one dish, and it fits " + fit : "All " + total + " dishes at " + menu.restaurant.name + " fit " + fit)
+        : menu.restaurant.name + " has " + pluralize(total, "dish", "dishes") + "; " + countWord(matching) + (matching === 1 ? " fits " : " fit ") + fit;
+      return end(lead + "." + shown);
     }
 
     // Progressive loading continues the same numbered list.
@@ -628,7 +632,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (!page.offers.length) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + summary() + "."); }
       showList(list.kind, page.offers, list.request, { next_offset: page.next_offset, title: list.title }, true);
       const first = output.list!.start;
-      return end("Here are options " + first + " to " + (first + page.offers.length - 1) + (list.matching ? " of " + list.matching : "") + ".", moreAction());
+      return end("Here are options " + first + " to " + (first + page.offers.length - 1) + (list.matching ? " of " + list.matching : "") + ".");
     }
 
     if (backIntent.test(text)) {
@@ -640,7 +644,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       state.list = null;
       showList(previous.kind, page.offers, previous.request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: previous.title });
       state.previousList = current;
-      return end("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".", moreAction());
+      return end("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".");
     }
 
     if (/\b(?:track|status of|where is|cancel)\b.*\border\b/i.test(text)) {
@@ -702,7 +706,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         }
         if (!offers.length) return end("I couldn't find anything similar to " + anchor.name + " that fits " + summary() + ".");
         showList("recommendations", offers.slice(0, pageSize), request, { next_offset: found.next_offset, matching: found.matching, title: "Options like " + anchor.name });
-        return end("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").", moreAction());
+        return end("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").");
       }
       const target = state.replace && cart.items.some((line) => line.dish_id === state.replace!.dishId) ? state.replace.dishId
         : command?.action === "replace" ? (await cartTarget(command.ref)).id
@@ -725,7 +729,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         showList(list.kind, page.offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
         const unmet = page.offers.filter((offer) => unmetPreferences(offer, prefer).length).length;
         const word = change.kind === "cheaper" ? "cheaper" : change.kind === "spicier" ? "spicier" : "milder";
-        return end(unmet === page.offers.length ? "Nothing " + word + " fits " + summary() + ", so these are the closest I have." : "Here are " + word + " options that fit " + summary() + ".", moreAction());
+        return end(unmet === page.offers.length ? "Nothing " + word + " fits " + summary() + ", so these are the closest I have." : "Here are " + word + " options that fit " + summary() + ".");
       }
       if (!list) {
         if (change.kind === "less_spicy") state.soft = { ...state.soft, spice: "mild" };
@@ -977,12 +981,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, "option");
     if (prefer && taste && !exact) {
       const best = shownOffers[0].best.spice_level;
-      return end("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.", moreAction());
+      return end("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.");
     }
     if (prefer && taste && exact < shown) {
-      return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.", moreAction());
+      return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.");
     }
-    return end("Here " + (shown === 1 && total === 1 ? "is one option" : "are " + count) + (taste ? " " + taste + " options" : "") + (query ? " for " + query : "") + (scope ? " that fit " + scope : "") + ".", moreAction());
+    return end("Here " + (shown === 1 && total === 1 ? "is one option" : "are " + count) + (taste ? " " + taste + " options" : "") + (query ? " for " + query : "") + (scope ? " that fit " + scope : "") + ".");
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);
