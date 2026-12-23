@@ -83,6 +83,14 @@ test.describe("checkout over Browser and independent MCP", () => {
     await page.reload();
     await send("Make it two");
     await expect(page.getByText(`2 × ${dish}`, { exact: true })).toBeVisible();
+    await send("Show dosa options within 250");
+    await send("Review my order");
+    await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
+    await send("Raise the budget to 350");
+    await expect(page.getByText("Change the conversation budget from ₹250 to ₹350?")).toBeVisible();
+    await send("yes");
+    await expect(page.getByText("Budget ₹350", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Track order", exact: true })).toHaveCount(0);
     await send("Review my order");
     await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
     await send("yes");

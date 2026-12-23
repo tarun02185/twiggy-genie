@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { CommerceError } from "../commerce/error";
 import { genieReviewId, decideReview, readReview } from "../commerce/checkout";
 import { mergeRestrictions, normalizedName } from "../commerce/policy";
@@ -11,8 +12,8 @@ import { ChatError, type ChatContext } from "../server/chat-context";
 import { completeApprovedGenieReview } from "../server/reviews";
 import { issueDiscoveryCredential } from "../server/credentials";
 import { discoveryConstraints } from "./discovery-input";
-import { proposeIntent } from "./discovery-workflow";
-import { affirmative, editIntent, namedMatch, negative, requestedFood, requestedQuantity, resolveReference } from "./turn-intent";
+import { proposeIntent, type Proposal } from "./discovery-workflow";
+import { affirmative, editIntent, hasExplicitFoodIntent, namedMatch, negative, requestedFood, requestedQuantity, resolveReference } from "./turn-intent";
 
 type Claim = Extract<Awaited<ReturnType<typeof claimTurn>>, { kind: "new" }>;
 const shoppingReads = new Set<ToolName>(["search_restaurants", "get_menu", "view_cart", "track_order"]);
@@ -110,7 +111,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   try {
     const yes = affirmative.test(text), no = negative.test(text);
     if (input.review_id || input.stage_nonce) {
-      if (context.mode !== "web" || input.review_id !== state.reviewId || !input.review_id || !input.stage_nonce || !(yes || no)) {
+      if (context.mode !== "web" || active || input.review_id !== state.reviewId || !input.review_id || !input.stage_nonce || !(yes || no)) {
         throw new CommerceError("STAGE_INVALID", "Use the active order review to confirm or decline.");
       }
       const review = await readReview(context, input.review_id);
@@ -184,10 +185,15 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end(output.offers.length ? "Matching dishes from " + menu.restaurant.name + "." : "Which preference would you like to adjust?");
     }
     if (/\b(?:track|status of|where is|cancel)\b.*\border\b/i.test(text)) {
-      if (!state.lastOrderId) return end("Which order in your order history do you mean?");
-      output.order = await call("track_order", { order_id: state.lastOrderId });
+      const references = text.match(/\b[0-9a-f]{8}-[0-9a-f-]{27,36}\b/gi) ?? [];
+      const id = references.length === 1 ? z.uuid().safeParse(references[0]).data : state.lastOrderId;
+      if (!id || references.length > 1 || (!references.length && /\border\s+(?:#|id\b|[a-z]*\d)/i.test(text))) {
+        return end("Which order in your order history do you mean?");
+      }
+      output.order = await call("track_order", { order_id: id });
+      state.lastOrderId = id;
       if (/cancel/i.test(text) && output.order.cancellable) {
-        state.pending = { ...expiry(), kind: "cancel", orderId: state.lastOrderId };
+        state.pending = { ...expiry(), kind: "cancel", orderId: id };
         return end("Cancel this order for ₹" + output.order.total + "?");
       }
       return end("Your order status is " + output.order.status + ".");
@@ -244,7 +250,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
     const food = requestedFood(text);
     if (/^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) return end("What dish or cuisine would you like?");
-    const plan = await proposeIntent(text, signal, usage);
+    const plan: Proposal | null = food && hasExplicitFoodIntent(text, food)
+      ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: {}, unresolved: [] }
+      : await proposeIntent(text, signal, usage);
     if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "Genie could not interpret that request. Try again.");
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
     if (needsClarification && !food?.query) return end("Which dish or preference would you like me to use?");

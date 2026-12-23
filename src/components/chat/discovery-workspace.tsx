@@ -219,7 +219,7 @@ export function DiscoveryWorkspace({ city, initial, threads }: { city: string; i
 
       const stage = displayedStage.current;
       let decision: { review_id: string; stage_nonce: string } | undefined;
-      if (!menu && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
+      if (!menu && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
         const challenge = await fetch(`/api/reviews/${stage.id}/challenge`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
           body: JSON.stringify({ stage: stage.stage }),

@@ -55,11 +55,28 @@ export function requestedFood(text: string) {
   return {
     order: /^(order|get me|buy)$/i.test(match[1]), quantity: amount ? count(amount[1].toLowerCase()) : 1,
     restaurant: restaurant?.[1].trim(), query: restaurant?.[1].trim() ?? (generic ? undefined : food),
-    dish: restaurant ? food.split(/\s+from\s+/i)[0].replace(/^from\s+.+$/i, "") : generic ? "" : food,
+    dish: generic ? "" : restaurant ? food.split(/\s+from\s+/i)[0].replace(/^from\s+.+$/i, "") : food,
   };
 }
 
 export function namedMatch(name: string, query: string) {
   const tokens = normalizedName(name).split(" ");
   return normalizedName(query).split(" ").every((term) => tokens.includes(term) || (term.endsWith("s") && tokens.includes(term.slice(0, -1))));
+}
+
+// Only bypass generation when every part of the request is a name, an
+// independently parsed restriction, or ordinary ordering language.
+export function hasExplicitFoodIntent(text: string, food: ReturnType<typeof requestedFood>) {
+  if (!food || /\b(?:not|except|unless|if|or|instead|but|maybe|might|don't)\b/i.test(text)) return false;
+  let rest = text.toLowerCase().replace(/^(?:please |can you |could you )/, "")
+    .replace(/^(?:order|get me|buy|i(?:'d like| would like| want)|find me|show me)\s+/, "");
+  if (food.query) rest = rest.replace(food.query.toLowerCase(), " ");
+  rest = rest
+    .replace(/\b(?:under|below|within|up to|at most|less than|budget of)\s+(?:₹|inr|rs\.?)?\s*\d+(?:,\d{3})*(?:\s*(?:rupees?|minutes?|mins?))?\b/g, " ")
+    .replace(/\b(?:arriv(?:e|es|ing) in|delivery in)\s+\d+\s*(?:minutes?|mins?)\b/g, " ")
+    .replace(/\b(?:no|without|allergic to|avoid)\s+(?:peanuts?|tree nuts?|dairy|milk|eggs?|gluten|soy|shellfish)\b/g, " ")
+    .replace(/\b(?:for (?:the|my|our) (?:office|team|family)|whatever they recommend)\b/g, " ")
+    .replace(/\b(?:from|something|anything|spicy|vegetarian|veg|nonveg|eggetarian|jain|that|i am|i'm|and|please)\b/g, " ")
+    .replace(new RegExp("^\\s*" + numberPattern + "\\b"), " ");
+  return !rest.replace(/[\s,.!?]/g, "");
 }

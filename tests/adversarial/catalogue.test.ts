@@ -38,7 +38,7 @@ describe.skipIf(!testDatabaseUrl)("T11 catalogue and authority boundaries", () =
       const [review] = await db.select().from(previews).where(eq(previews.ownerId, principal.ownerId));
       expect(review.snapshot.destination).toMatchObject({ city: shop.city, address: null });
       expect(review.approved).toBe(0);
-      expect(payloads.length).toBe(2);
+      expect(payloads.length).toBe(1);
       for (const record of [...payloads, JSON.stringify(order.turns)]) expect(record.includes(shop.description)).toBe(false);
       expect(order.last.tool_summary.every(event => !["place_order", "cancel_order"].includes(event.name))).toBe(true);
     } finally { spy.mockRestore(); }
