@@ -50,7 +50,7 @@ const providers: Record<ModelUsage["provider"], Provider> = {
                 type: "tool-call", toolCallId: "fixture-plan", toolName: "propose_intent",
                 // "craving" emulates a live proposal that names a food but still asks to clarify.
                 input: JSON.stringify(/\bcraving\b/i.test(text)
-                  ? { action: "clarify", query: query ? query + " comforting dish" : undefined, hard: {}, soft: {}, unresolved: ["preference"] }
+                  ? { action: "clarify", query: /\bdish\b/i.test(text) && query ? query + " comforting dish" : undefined, hard: {}, soft: {}, unresolved: ["preference"] }
                   : { action: /^order\b/i.test(text) ? "add" : "search", query, hard: {}, soft: {}, unresolved: [] }),
               });
               controller.enqueue({

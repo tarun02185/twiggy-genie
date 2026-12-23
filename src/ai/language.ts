@@ -100,3 +100,14 @@ export function foodTerms(query: string | undefined) {
   const kept = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word && !descriptive.has(word));
   return kept.length ? kept.join(" ") : undefined;
 }
+
+const chatter = new Set(["i", "im", "i'm", "m", "me", "my", "we", "us", "our", "you", "your", "it", "is", "am", "are", "be", "to", "and", "or",
+  "want", "wanna", "would", "like", "love", "feel", "feeling", "need", "have", "having", "eat", "eating", "get", "order", "show", "find",
+  "give", "today", "tonight", "now", "just", "maybe", "in", "mood", "on", "at", "can", "could", "please", "pls", "hungry", "so", "that",
+  "something", "anything", "dinner", "lunch", "breakfast", "snack", "dessert", "lot", "bit", "little", "not", "too", "make", "do", "what"]);
+
+/** Candidate food words from free text when the model proposes none; only used if a search confirms them. */
+export function foodWordsFromText(text: string) {
+  const words = text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter((word) => word && !chatter.has(word));
+  return foodTerms(words.join(" "));
+}

@@ -149,9 +149,15 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     expect(mild.last.result!.offers.slice(0, 3).every((offer) => offer.best.spice_level <= 2)).toBe(true);
     const none = await owner.send("compare the second and third");
     expect(none.last.assistant_text).toContain("Option 2:");
-    const craving = await owner.send("I'm craving something comforting with dosa");
+    // The model clarifies but names "dosa comforting dish": search the food words.
+    const craving = await owner.send("I'm craving a comforting dosa dish");
     expect(craving.last.assistant_text).toMatch(/^Here are some dosa options/);
     expect(craving.last.result?.offers.every((offer) => /dosa/i.test(offer.best.name))).toBe(true);
+    // The model clarifies with no query: the message's own food word is confirmed by search.
+    const guessed = await owner.send("I'm craving something comforting with idli");
+    expect(guessed.last.assistant_text).toMatch(/^Here are some idli options/);
+    const vague = await owner.send("I'm craving something nice");
+    expect(vague.last.assistant_text).toMatch(/^What would you like to eat\?/);
     const fresh = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
     const empty = await fresh.send("add the second one");
     expect(empty.last.assistant_text).toMatch(/list of options/);

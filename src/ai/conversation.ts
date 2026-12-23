@@ -15,7 +15,7 @@ import { issueDiscoveryCredential } from "../server/credentials";
 import { discoveryConstraints } from "./discovery-input";
 import { proposeIntent, type Proposal } from "./discovery-workflow";
 import {
-  backIntent, budgetIntent, compareIntent, countWord, escapeIntent, foodTerms, joinWords, moreIntent, pluralize, quantityOf,
+  backIntent, budgetIntent, compareIntent, countWord, escapeIntent, foodTerms, foodWordsFromText, joinWords, moreIntent, pluralize, quantityOf,
   refinement, restrictionSummary, rupees, type BudgetIntent, type Refinement,
 } from "./language";
 import { isPronoun, mentionedPositions, resolveIn, type Referable } from "./references";
@@ -889,7 +889,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "I couldn't interpret that just now. Please try again, or name a dish or cuisine.");
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
     // A request that names a food is searched even if the model wanted to clarify; the results are the question.
-    if (needsClarification && !food?.query && !foodTerms(plan.query) && !hot && !Object.keys(parsed.hard).length) {
+    // If the model named none, try the message's own food words; an empty search falls back to asking.
+    const guessed = needsClarification && !food?.query && !foodTerms(plan.query) ? foodWordsFromText(text) : undefined;
+    if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length) {
       return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
     }
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
@@ -924,7 +926,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (plan.action === "view") { const cart = await liveCart(); return end(cartLine(cart)); }
     if (!["search", "add", "clarify", "menu"].includes(plan.action)) return end("Would you like to find a dish or change your cart?");
     // Model queries can carry adjectives ("paneer comforting dish"); search on the food words only.
-    const query = foodTerms(food ? food.query : plan.query);
+    const query = foodTerms(food ? food.query : plan.query) ?? guessed;
     const dishWords = food?.dish ? foodTerms(food.dish) : undefined;
     const prefer = preferenceFor(state.soft);
     const filters: Filters = { ...state.hard, query };
@@ -934,6 +936,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Prefer dishes named after the food; keep restaurant or cuisine matches only when none are.
     const byName = query && !food?.restaurant ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
     const eligible = byName.length ? byName : scoped;
+    if (!eligible.length && guessed) {
+      if (calls < limit) await liveCart();
+      return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
+    }
     if (!eligible.length) {
       // Find the limiting flexible constraint (never diet or allergens) with one extra read.
       const relaxable = (["max_total", "max_eta", "max_price"] as const).filter((key) => state.hard[key] !== undefined);

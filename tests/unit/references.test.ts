@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetIntent, foodTerms, refinement, restrictionSummary } from "../../src/ai/language";
+import { budgetIntent, foodTerms, foodWordsFromText, refinement, restrictionSummary } from "../../src/ai/language";
 import { isPronoun, mentionedPositions, resolveIn } from "../../src/ai/references";
 import { editIntent } from "../../src/ai/turn-intent";
 
@@ -89,4 +89,9 @@ it("keeps only food words from a proposed query", () => {
   expect(foodTerms("spicy paneer tikka")).toBe("paneer tikka");
   expect(foodTerms("Garden Kitchen 12")).toBe("garden kitchen 12");
   expect(foodTerms("something tasty")).toBeUndefined();
+});
+
+it("guesses food words from chatty text for a confirming search", () => {
+  expect(foodWordsFromText("I'm craving something comforting with paneer")).toBe("paneer");
+  expect(foodWordsFromText("I'm hungry, what do you have?")).toBeUndefined();
 });
