@@ -47,9 +47,11 @@ export async function getChatContext(request: Request, mutation = false) {
   }
   const [owned] = await db.select({
     address: profiles.address, budgetPaise: profiles.budgetPaise, profileRevision: profiles.revision, cartVersion: carts.version,
+    diet: profiles.diet, allergens: profiles.allergens, city: profiles.city,
   }).from(profiles).leftJoin(carts, eq(carts.ownerId, profiles.id)).where(eq(profiles.id, identity.ownerId));
   if (!owned) throw credentialsError();
   return { ...identity, db, address: owned.address, profileRevision: owned.profileRevision,
+    diet: owned.diet, allergens: owned.allergens, city: owned.city,
     budget: owned.budgetPaise === null ? null : owned.budgetPaise / 100, cartVersion: owned.cartVersion ?? 0 };
 }
 

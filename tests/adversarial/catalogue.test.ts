@@ -30,7 +30,10 @@ describe.skipIf(!testDatabaseUrl)("T11 catalogue and authority boundaries", () =
     });
     try {
       const initial = await owner.send("Show dinner options");
-      expect(new Set(initial.last.result?.offers.map(o => o.restaurant.restaurant_id)).size).toBe(3);
+      const shown = initial.last.result?.offers.map(o => o.restaurant.restaurant_id) ?? [];
+      // One card per restaurant; the carousel shows more than the former three-card cap.
+      expect(new Set(shown).size).toBe(shown.length);
+      expect(shown.length).toBeGreaterThan(3);
       const order = await owner.send("Order from " + shop.name);
       expect(order.last.result?.cart?.restaurant_id).toBe(id);
       expect(order.evidence.order_count).toBe(0);

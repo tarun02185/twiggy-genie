@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { ChatResult, ConversationState, ToolTrace, ToolUsage, TurnStatus } from "../../contracts/chat";
+import type { z } from "zod";
+import type { ChatResult, ToolTrace, ToolUsage, TurnStatus, conversationState } from "../../contracts/chat";
 import { bytea } from "./bytes";
 import { profiles } from "./identity";
 
@@ -11,7 +12,8 @@ export const conversations = pgTable("conversations", {
   ownerId: uuid("owner_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
   title: text().notNull(),
   revision: integer().notNull().default(0),
-  state: jsonb().$type<ConversationState>().notNull(),
+  // Stored states may predate optional fields; every read parses through conversationState.
+  state: jsonb().$type<z.input<typeof conversationState>>().notNull(),
   createdAt: utc("created_at").notNull().defaultNow(),
   updatedAt: utc("updated_at").notNull().defaultNow(),
 }, (table) => [

@@ -37,6 +37,13 @@ export const editPlan = z.strictObject({
   expectedVersion: z.number().int().nonnegative(), requestId: z.uuid(), lessSpicy: z.boolean().optional(),
   profileRevision: z.number().int().nonnegative().optional(),
   control: controlPlan.optional(),
+  // An explicit customer revision of this conversation's price limits. Only the
+  // Genie controller writes plans, after deterministic parsing of the user's own
+  // words or an approved pending decision. null removes the limit.
+  revision: z.strictObject({
+    max_total: z.number().int().nonnegative().nullable().optional(),
+    max_price: z.number().int().nonnegative().nullable().optional(),
+  }).optional(),
 });
 
 export async function recordControl(context: ChatContext, turn: TurnRow, input: z.input<typeof controlPlan>) {
@@ -62,6 +69,7 @@ export function initialState(context: Pick<ChatContext, "profileRevision" | "car
   return {
     schemaVersion: 1, profileRevision: context.profileRevision, cartVersion: context.cartVersion,
     hard: {}, soft: {}, choices: [], focus: null, pending: null, reviewId: null, lastOrderId: null, locale: "en",
+    list: null, previousList: null, replace: null, budgetOrigin: null,
   };
 }
 
@@ -75,7 +83,16 @@ function currentState(context: ChatContext, state: unknown): ConversationState {
   const saved = conversationState.safeParse(state);
   if (!saved.success) throw new ChatError(409, "STALE_CONVERSATION", "Start a new conversation to continue.");
   if (saved.data.profileRevision !== context.profileRevision || saved.data.cartVersion !== context.cartVersion) {
+    // A cart change elsewhere keeps recommendation and menu lists (every add is
+    // revalidated) but drops anything bound to the old cart: focus, pending
+    // decisions, replacement mode and replacement lists. A profile change can
+    // alter eligibility, so it clears all lists.
+    const profileSame = saved.data.profileRevision === context.profileRevision;
+    const keep = (list: ConversationState["list"]) => profileSame && list && list.kind !== "replacements" ? list : null;
+    const list = keep(saved.data.list);
     return { ...initialState(context), hard: saved.data.hard, soft: saved.data.soft, lastOrderId: saved.data.lastOrderId,
+      budgetOrigin: saved.data.budgetOrigin, list, previousList: keep(saved.data.previousList),
+      choices: list ? list.items.map((item) => item.id) : [],
       pending: saved.data.pending?.kind === "restriction" ? { ...saved.data.pending, version: context.cartVersion } : null };
   }
   return saved.data;

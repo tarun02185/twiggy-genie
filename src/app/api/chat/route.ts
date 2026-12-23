@@ -46,7 +46,7 @@ function chatStream(request: Request, turnId: string, revision: number, run: (em
 function sendResult(emit: Emit, result: ChatResult | null, assistant: string | null, revision: number) {
   if (result?.review_id) emit("review", { review_id: result.review_id });
   if (result?.order) emit("order", { order: result.order });
-  if (result?.offers.length) emit("choices", { offers: result.offers });
+  if (result?.offers.length || result?.actions?.length) emit("choices", { offers: result.offers, list: result.list, actions: result.actions });
   if (result?.cart) emit("cart", { cart: result.cart });
   if (result?.error) emit("error", { code: result.error.code, retryable: result.error.retryable });
   if (assistant) emit("text", { delta: assistant });
@@ -59,7 +59,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) throw new ChatError(400, "INVALID_INPUT", "Send a valid conversation request of at most 2,000 characters.");
     const input = parsed.data;
     const context = await getChatContext(request, true);
-    if (input.selection && !["menu", "choice"].includes(input.selection.kind)) {
+    if (input.selection && !["menu", "choice", "more", "replace", "action"].includes(input.selection.kind)) {
       throw new ChatError(422, "ACTION_UNAVAILABLE", "Choose an available conversation action.");
     }
     const limit = await consumeRateWindow(context.db, "chat", context.ownerId, 20);

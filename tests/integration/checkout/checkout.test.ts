@@ -68,11 +68,11 @@ describe.skipIf(!testDatabaseUrl)("T06 and T07 checkout through all three author
     await db.insert(carts).values({ ownerId });
     const [room] = await db.insert(conversations).values({
       ownerId, title: "Checkout test",
-      state: { schemaVersion: 1, profileRevision: 0, cartVersion: 0, hard: {}, soft: {}, choices: [], focus: null,
+      state: { schemaVersion: 1, profileRevision: 0, cartVersion: 0, hard: {}, soft: {}, choices: [], focus: null, list: null, previousList: null, replace: null, budgetOrigin: null,
         pending: null, reviewId: null, lastOrderId: null, locale: "en" },
     }).returning({ id: conversations.id });
     return { db, mode: "web" as const, ownerId, sessionId, roomId: room.id, address: "Checkout Test Road",
-      profileRevision: 0, cartVersion: 0, budget: 3_000 };
+      profileRevision: 0, cartVersion: 0, budget: 3_000, diet: "veg" as const, allergens: [], city: "Pune" as const };
   }
 
   async function evalIdentity() {

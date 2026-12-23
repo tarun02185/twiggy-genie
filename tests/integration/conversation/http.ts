@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
+import { randomBytes } from "node:crypto";
 import { POST as chat } from "../../../src/app/api/chat/route";
+import { GET as authGet, POST as authPost } from "../../../src/app/api/auth/[...all]/route";
+import { PUT as putProfile } from "../../../src/app/api/profile/route";
+import { POST as cartAction } from "../../../src/app/api/cart/action/route";
 import { POST as create } from "../../../src/app/api/conversations/route";
 import { GET as detail } from "../../../src/app/api/conversations/[id]/route";
 import { POST as token } from "../../../src/app/api/eval/token/route";
@@ -17,11 +21,16 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
   vi.stubEnv("LLM_PROVIDER", "fixture");
   vi.stubEnv("LLM_MODEL", "fixture-discovery");
   vi.stubEnv("LLM_FALLBACK_PROVIDER", "");
+  vi.stubEnv("BETTER_AUTH_SECRET", randomBytes(32).toString("hex"));
+  vi.stubEnv("PREVIEW_KEY", randomBytes(32).toString("base64"));
   const server = await startContractServer(async req => {
     const path = new URL(req.url).pathname;
     if (path === "/api/eval/token") return token(req);
     if (path === "/api/conversations") return create(req);
     if (path === "/api/chat") return chat(req);
+    if (path.startsWith("/api/auth/")) return req.method === "POST" ? authPost(req) : authGet(req);
+    if (path === "/api/profile") return putProfile(req);
+    if (path === "/api/cart/action") return cartAction(req);
     if (path.startsWith("/api/conversations/")) return detail(req, { params: Promise.resolve({ id: path.split("/").at(-1)! }) });
     if ((beforeTool || loseReply) && req.method === "POST") {
       const packet = await req.clone().json();
@@ -66,6 +75,34 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
         return { ...saved, last: saved.turns.at(-1)! };
       };
       return { id, bearer, read, send, client: () => openDiscoveryClient(new URL("/mcp", server.origin), bearer) };
+    },
+    /** A signed-in browser customer: real signup, profile and session cookie, so web-only flows apply. */
+    async web(profile: { city: string; diet: string; allergens: string[]; budget?: number | null }) {
+      const headers = (cookie?: string) => ({ "Content-Type": "application/json", Origin: server.origin, ...(cookie && { Cookie: cookie }) });
+      const email = `journey-${randomUUID()}@example.com`;
+      const signup = await fetch(server.origin + "/api/auth/sign-up/email", { method: "POST", headers: headers(),
+        body: JSON.stringify({ email, password: randomUUID(), name: "Journey Test" }) });
+      expect(signup.status).toBe(200);
+      const cookie = signup.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+      const saved = await fetch(server.origin + "/api/profile", { method: "PUT", headers: headers(cookie),
+        body: JSON.stringify({ address: "Journey Test Road", budget: null, ...profile }) });
+      expect(saved.status).toBe(200);
+      const room = await fetch(server.origin + "/api/conversations", { method: "POST", headers: headers(cookie), body: "{}" });
+      const { id } = await room.json() as { id: string };
+      const read = async () => (await (await fetch(server.origin + "/api/conversations/" + id, { headers: headers(cookie) })).json()) as ConversationDetail;
+      const send = async (text: string, extra: object = {}) => {
+        const { revision } = await read();
+        const stream = await fetch(server.origin + "/api/chat", { method: "POST", headers: headers(cookie),
+          body: JSON.stringify({ conversation_id: id, client_id: randomUUID(), revision, text, ...extra }) });
+        const body = await stream.text();
+        expect(body).toContain("event: done");
+        const detail = await read();
+        return { ...detail, last: detail.turns.at(-1)!, stream: body };
+      };
+      const cart = async (action: string, args: object = {}) => (await (await fetch(server.origin + "/api/cart/action", {
+        method: "POST", headers: headers(cookie), body: JSON.stringify({ conversation_id: id, client_id: randomUUID(), action, args }),
+      })).json()) as { ok: boolean; data?: { version: number; items: { dish_id: string; quantity: number }[]; total: number; limit_inr: number | null }; error?: { code: string } };
+      return { id, cookie, read, send, cart };
     },
   };
 }

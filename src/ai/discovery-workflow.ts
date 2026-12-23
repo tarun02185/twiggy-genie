@@ -10,7 +10,7 @@ const proposal = z.strictObject({
   target_id: z.string().max(10).nullable().optional(),
   quantity: z.number().int().min(1).max(50).optional(),
   hard: filtersSchema.omit({ query: true }),
-  soft: z.strictObject({ spice: z.literal("hot").optional(), light: z.boolean().optional(), cuisine: z.string().max(40).optional() }),
+  soft: z.strictObject({ spice: z.enum(["hot", "mild"]).optional(), light: z.boolean().optional(), cuisine: z.string().max(40).optional() }),
   unresolved: z.array(z.enum(["target", "quantity", "restriction", "preference"])).max(3),
 });
 export type Proposal = z.output<typeof proposal>;
@@ -38,7 +38,7 @@ const system = [
   "A named dish or restaurant is enough to search. Check availability with search. Omitted quantity means one for an order.",
   "For 'order something' with restrictions use add. For vague requests use clarify.",
   "Interpret under N rupees as max_total N-1 and within N as N. Delivery is in minutes.",
-  "Use soft spice hot for spicy preferences. Never infer missing facts. Mark ambiguous requirements unresolved.",
+  "Use soft spice hot for spicy and mild for mild preferences; spice is a taste preference, not a hard filter. Never infer missing facts. Mark ambiguous requirements unresolved.",
 ].join(" ");
 
 export async function proposeIntent(text: string, signal: AbortSignal, usage: ToolUsage): Promise<Proposal | null> {

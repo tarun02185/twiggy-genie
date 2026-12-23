@@ -15,7 +15,20 @@ export function requestedQuantity(text: string) {
 export const affirmative = /^(?:yes|yes please|confirm|approve|go ahead)[.!]?$/i;
 export const negative = /^(?:no|no thanks|decline|keep (?:it|my cart))[.!]?$/i;
 export function editIntent(text: string) {
-  const clean = text.trim().toLowerCase().replace(/^(?:please |can you |could you )/, "").replace(/(?: please)?[.!?]*$/, "");
+  const clean = text.trim().toLowerCase().replace(/[’]/g, "'").replace(/^(?:ok(?:ay)?,? |actually,? |hmm,? |yeah,? |great,? )+/, "").replace(/^(?:please |pls |plz |can you |could you )/, "")
+    .replace(/(?: please| pls| plz)?[.!?]*$/, "").trim();
+  const decrement = clean.match(new RegExp("^(?:(?:remove|take off|take out|drop|minus|reduce(?: it)? by|cut) (?:one|1|a single one)(?: (?:of )?(.+?))?|one (?:less|fewer)(?: (?:of )?(.+?))?)$"));
+  if (decrement) return { action: "decrement" as const, quantity: 1, ref: decrement[1] ?? decrement[2] ?? "" };
+  const replaceOnly = clean.match(/^(?:swap|replace|change|switch|substitute)(?: out)? (it|this|that|this one|that one|the .+?|my .+?)(?: (?:out|instead))?$/);
+  if (replaceOnly && !/ (?:for|with|to) /.test(clean)) return { action: "replace" as const, quantity: 1, ref: replaceOnly[1] };
+  const select = clean.match(/^(?:(?:i'll|i will|i'd|i would|let's|lets) (?:take|have|go with|pick|choose|get)|i (?:want|choose|pick)|(?:can|could) i (?:get|have)|give me|gimme|choose|select|take|go with|pick|let me (?:get|have)|i'd like) (.+)$/);
+  if (select && !/\b(?:more|extra|another)\b/.test(clean)) {
+    const amount = select[1].match(new RegExp("^" + numberPattern + " (?:of )?(.+)$"));
+    return { action: "add" as const, quantity: amount ? count(amount[1]) : 1, ref: amount ? amount[2] : select[1], verb: "select" as const };
+  }
+  if (/^(?:the |option |number |#)?(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)(?: one| option| dish)?$/.test(clean)) {
+    return { action: "add" as const, quantity: 1, ref: clean, verb: "select" as const };
+  }
   const relative = clean.match(new RegExp("^(?:add |give me |put in )?" + numberPattern + " (?:more|extra)(?: (?:of )?(.+))?$"));
   if (relative) return { action: "increment" as const, quantity: count(relative[1]), ref: relative[2] ?? "" };
   if (/^(?:add another|one more|another one|double it)$/.test(clean)) return { action: clean === "double it" ? "double" as const : "increment" as const, quantity: 1, ref: "" };
@@ -23,7 +36,7 @@ export function editIntent(text: string) {
   if (absolute) return { action: "set" as const, quantity: count(absolute[2]), ref: absolute[1] };
   const remove = clean.match(/^(?:remove|drop|take out) (.+?)(?: from (?:my|the) (?:basket|cart))?$/);
   if (remove) return { action: "remove" as const, quantity: 1, ref: remove[1] };
-  const add = clean.match(new RegExp("^(?:add|put in|i(?:'ll| will) take|go with|pick) (?:"
+  const add = clean.match(new RegExp("^(?:add|put in|throw in|include) (?:"
     + numberPattern + " (?:of )?)?(.+?)(?: to (?:my|the) (?:basket|cart))?$"));
   if (add) return { action: "add" as const, quantity: add[1] ? count(add[1]) : 1, ref: add[2] };
   const swap = clean.match(/^(?:swap|replace|switch) (.+?) (?:for|with|to) (.+)$/);

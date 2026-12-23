@@ -173,6 +173,23 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       delete active.max_total;
       delete basket.hard.max_total;
     }
+    if (plan?.revision && worker) {
+      const revision = plan.revision;
+      const ceiling = profile.budgetPaise === null ? Infinity : profile.budgetPaise / 100;
+      const owned = capThreadId === null || capThreadId === conversationId;
+      const filters = name === "remove_from_cart" ? {} : mutation.args.filters;
+      for (const key of ["max_total", "max_price"] as const) {
+        if (!(key in revision)) continue;
+        const wanted = revision[key];
+        if (principal.kind !== "genie" || (wanted ?? undefined) !== filters[key]
+          || (key === "max_total" && wanted !== null && wanted !== undefined && wanted > ceiling)
+          || (key === "max_total" && basket.hard.max_total !== undefined && !owned)) {
+          throw new CommerceError("FILTER_CONFLICT", "A current budget revision within your profile limit is required.");
+        }
+        delete active[key];
+        delete basket.hard[key];
+      }
+    }
     const incoming = name === "remove_from_cart" ? {} : mergeRestrictions(active, mutation.args.filters);
     const targetId = name === "swap_cart_item" ? mutation.args.replacement_id : args.dish_id;
     if (name === "swap_cart_item" && targetId === args.dish_id) {
@@ -251,7 +268,10 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       })));
       if (roomScope && room && state) await tx.update(conversations).set({
         state: { ...state, profileRevision: profile.revision, cartVersion: checked.cart.version, pending: null,
-          focus: target ? targetId : name === "update_cart_item" ? args.dish_id : null, reviewId: null },
+          focus: target ? targetId : name === "update_cart_item" ? args.dish_id : null, reviewId: null,
+          // A completed swap or removal ends replacement mode for that line and retires its replacement list.
+          replace: state.replace && name !== "swap_cart_item" && lines.some((item) => item.dishId === state.replace!.dishId) ? state.replace : null,
+          list: name === "swap_cart_item" && state.list?.kind === "replacements" ? null : state.list },
         updatedAt: sql`clock_timestamp()`,
       }).where(roomScope);
     }
