@@ -15,10 +15,21 @@ function schemaBody(schema: object) {
   return Object.fromEntries(Object.entries(schema).filter(([key]) => key !== "$schema"));
 }
 
+// Tool discovery is verified against the checked-in contract once per process
+// and endpoint. The server and this client ship in the same deployment, so a
+// successful comparison holds until the process is replaced. Credentials and
+// connections are never cached: each caller still opens its own session.
+const verifiedEndpoints = new Map<string, number>();
+const discoveryTtlMs = 10 * 60_000;
+
+export function forgetVerifiedDiscovery() {
+  verifiedEndpoints.clear();
+}
+
 export async function openDiscoveryClient(
   endpoint: URL,
   bearer: string,
-  options: { mode?: "auto" | "legacy"; traceId?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { mode?: "auto" | "legacy"; traceId?: string; signal?: AbortSignal; timeoutMs?: number; verifyDiscovery?: boolean } = {},
 ) {
   const headers: Record<string, string> = { Authorization: `Bearer ${bearer}` };
   if (options.traceId) headers["X-Twiggy-Trace"] = options.traceId;
@@ -36,6 +47,10 @@ export async function openDiscoveryClient(
   });
   try {
     await client.connect(transport);
+    const verifiedAt = verifiedEndpoints.get(endpoint.href);
+    if (options.verifyDiscovery !== true && verifiedAt !== undefined && Date.now() - verifiedAt < discoveryTtlMs) {
+      return connected(client, options);
+    }
     const discovery = await client.listTools(undefined, { timeout: options.timeoutMs ?? 5_000, signal: options.signal });
     for (const name of Object.keys(tools) as ToolName[]) {
       const advertised = discovery.tools.find((tool) => tool.name === name);
@@ -49,11 +64,15 @@ export async function openDiscoveryClient(
         throw new Error("MCP discovery contract mismatch.");
       }
     }
+    verifiedEndpoints.set(endpoint.href, Date.now());
   } catch (failure) {
     await client.close();
     throw failure;
   }
+  return connected(client, options);
+}
 
+function connected(client: Client, options: { signal?: AbortSignal; timeoutMs?: number }) {
   return {
     era: client.getProtocolEra(),
     async call<Name extends ToolName>(name: Name, args: ToolInput<Name>): Promise<ToolOutput<Name>> {
