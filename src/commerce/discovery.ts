@@ -130,6 +130,17 @@ export type Personalization = {
  * feature on), offers are scored within relevance groups and reason codes are returned
  * separately for the private result metadata.
  */
+function personalOptions(candidates: readonly RankedOffer[], input: z.output<typeof searchInput>, personalization: Personalization) {
+  const query = input.filters.query ?? "";
+  const named = input.prefer?.meal ?? null;
+  const effective = named ?? personalization.clockMeal;
+  const dessert = dessertIntent(query) || dessertIntent(input.filters.cuisine) || dessertIntent(input.prefer?.cuisine);
+  return {
+    taste: personalization.taste, meal: personalization.clockMeal, named,
+    demoteDesserts: isBroad(candidates, query) && !dessert && effective !== "snack",
+  };
+}
+
 export function rankedSearch(db: Database, ownerId: string, input: z.output<typeof searchInput>, personalization?: Personalization) {
   return db.transaction(async (tx) => {
     const { offers } = await findOffers(tx, ownerId, input.filters, { prefer: input.prefer });
@@ -142,19 +153,20 @@ export function rankedSearch(db: Database, ownerId: string, input: z.output<type
       // restaurant or cuisine name are left out.
       const matched = offers.some((entry) => entry.tier <= 1) ? offers.filter((entry) => entry.tier <= 1) : offers;
       if (personalization) {
-        const query = input.filters.query ?? "";
-        const effective = named ?? personalization.clockMeal;
-        const dessert = dessertIntent(query) || dessertIntent(input.filters.cuisine) || dessertIntent(input.prefer?.cuisine);
-        const result = personalOrder(matched, {
-          taste: personalization.taste, meal: personalization.clockMeal, named,
-          demoteDesserts: isBroad(matched, query) && !dessert && effective !== "snack",
-        });
+        const result = personalOrder(matched, personalOptions(matched, input, personalization));
         ordered = result.ordered.map(({ offer }) => offer);
         reasons = result.reasons;
       } else {
         const withMeal = named ? matched.map((entry) => ({ ...entry, meal: fitRank[dishProfile(entry.offer.best.name).fit[named]] })).sort(compareRanked) : matched;
         ordered = diversify(withMeal, { restaurants: true }).map(({ offer }) => offer);
       }
+    } else if (personalization) {
+      // Restaurant grouping for a customer: the best scored eligible dish per restaurant,
+      // restaurants in that order. Same groups, shape, count and offsets as before.
+      const scored = personalOrder(offers, { ...personalOptions(offers, input, personalization), diversify: false }).ordered;
+      const unique = new Map<string, Offer>();
+      for (const { offer } of scored) if (!unique.has(offer.restaurant.restaurant_id)) unique.set(offer.restaurant.restaurant_id, offer);
+      ordered = [...unique.values()];
     } else {
       const unique = new Map<string, RankedOffer>();
       for (const offer of offers) {

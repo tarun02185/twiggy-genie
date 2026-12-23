@@ -35,12 +35,15 @@ async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTool
 }
 
 /**
- * The ranking path for a verified principal. Only a standard signed-in Genie credential
- * gets personalization, only for dish searches and only with a recommendation feature on.
- * Personal and evaluation tokens never read history or the meal clock.
+ * The ranking path for a verified principal. A standard signed-in Genie credential and a
+ * live personal token are the customer's own channels: with a recommendation feature on,
+ * both get the same personalization from the owner's delivered history (whichever channel
+ * placed the orders) and the meal clock, for dish and restaurant grouping alike.
+ * Evaluation tokens never read history or the meal clock.
  */
-async function personalizationFor(db: Database, principal: McpPrincipal, group: string | undefined, traceId: string): Promise<Personalization | undefined> {
-  if (principal.kind !== "genie" || principal.scope !== "standard" || group !== "dish") return undefined;
+async function personalizationFor(db: Database, principal: McpPrincipal, traceId: string): Promise<Personalization | undefined> {
+  const customer = (principal.kind === "genie" && principal.scope === "standard") || principal.kind === "personal";
+  if (!customer) return undefined;
   const settings = recommendationSettings();
   if (!settings.memory && !settings.time) return undefined;
   let taste = null;
@@ -72,11 +75,12 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   }, async (args) => {
     let reasons: Map<string, Reason> | undefined;
     const response = await result("search_restaurants", traceId, () => standard(async () => {
-      const found = await rankedSearch(db, ownerId, args, await personalizationFor(db, principal, args.group, traceId));
+      const found = await rankedSearch(db, ownerId, args, await personalizationFor(db, principal, traceId));
       reasons = found.reasons;
       return found.data;
     }));
-    if (!response.isError && reasons?.size) response._meta = { [reasonsKey]: Object.fromEntries(reasons) };
+    // Private reasons are for the signed-in Genie adapter only; personal tokens get ordinary results.
+    if (!response.isError && reasons?.size && principal.kind === "genie") response._meta = { [reasonsKey]: Object.fromEntries(reasons) };
     return response;
   });
 

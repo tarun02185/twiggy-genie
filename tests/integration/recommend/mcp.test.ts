@@ -69,7 +69,7 @@ describe.skipIf(!testDatabaseUrl)("P07.6 recommendation ranking over MCP", { tim
     }
   });
 
-  it("keeps personal and evaluation credentials on P07.5 across clocks, history and flags (R01)", async ({ skip }) => {
+  it("keeps evaluation on P07.5 across clocks, history and flags, and personal tokens with both flags off (R01)", async ({ skip }) => {
     if (!seeded) skip();
     const me = await webOwner();
     const personal = await personalToken(me);
@@ -83,15 +83,20 @@ describe.skipIf(!testDatabaseUrl)("P07.6 recommendation ranking over MCP", { tim
     flags(false, false);
     const baseline = await capture(personal);
     expect(baseline.first).toHaveLength(10);
+    expect(await capture(evaluation.bearer)).toEqual(baseline);
     for (const [memory, time, clock] of [[true, true, at("13:00")], [true, true, at("17:00")], [false, true, at("10:30")]] as const) {
       flags(memory, time, clock);
-      expect(await capture(personal)).toEqual(baseline);
       expect(await capture(evaluation.bearer)).toEqual(baseline);
     }
     await deliver(me.ownerId, ["D1815"], 3_600);
     await deliver(me.ownerId, ["D1815"], 7_200);
+    // Personal tokens keep P07.5 with both features off, whatever the clock or history.
+    for (const clock of [at("10:30"), at("19:30")]) {
+      flags(false, false, clock);
+      expect(await capture(personal)).toEqual(baseline);
+    }
     flags(true, true, at("19:30"));
-    expect(await capture(personal)).toEqual(baseline);
+    expect(await capture(evaluation.bearer)).toEqual(baseline);
     expect(baseline.reasons).toEqual([undefined, undefined, undefined]);
     expect(historyReads).not.toHaveBeenCalled();
   });
@@ -171,10 +176,10 @@ describe.skipIf(!testDatabaseUrl)("P07.6 recommendation ranking over MCP", { tim
     expect((await search(http.origin, await genieToken(other), broad)).ids).toEqual(coldIds);
   });
 
-  it("orders a named meal H, M, L deterministically across clocks for external callers (R09, R20)", async ({ skip }) => {
+  it("orders a named meal H, M, L deterministically across clocks for evaluation callers (R09, R20)", async ({ skip }) => {
     if (!seeded) skip();
     const me = await webOwner();
-    const personal = await personalToken(me);
+    const personal = (await http.owner("Bengaluru", "veg", ["peanut"])).bearer;
     const named = { ...broad, prefer: { meal: "dinner" as const } };
     flags(true, true, at("10:30"));
     const morning = await search(http.origin, personal, named);

@@ -141,6 +141,8 @@ export type PersonalOptions = ScoreContext & {
   named: Meal | null;
   /** Put dessert bases after comparable savoury dishes (broad requests outside snack context). */
   demoteDesserts: boolean;
+  /** False for restaurant grouping: keep the pure scored order so the first dish per restaurant is its best. */
+  diversify?: boolean;
 };
 
 /**
@@ -174,6 +176,7 @@ export function personalOrder(ranked: readonly RankedOffer[], options: PersonalO
       ordered.push(entry);
     }
   }
+  if (options.diversify === false) return { ordered, reasons };
   return { ordered: diversify(ordered, { restaurants: true, base: (name) => dishProfile(name).base }), reasons };
 }
 
