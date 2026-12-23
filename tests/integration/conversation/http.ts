@@ -15,7 +15,30 @@ import { openDiscoveryClient } from "../../../src/mcp/client";
 import { startContractServer } from "../../contract/http";
 import { testDatabaseUrl } from "../database";
 
-export async function scenarioServer(beforeTool?: (name: string) => Promise<void>, loseReply?: (name: string) => boolean) {
+type JsonRpc = { result?: Record<string, unknown> } & Record<string, unknown>;
+/** Observe MCP tools/call requests and optionally rewrite JSON-RPC replies (both JSON and SSE framing). */
+export type Intercept = { request?: (packet: { params: { name: string; arguments?: Record<string, unknown> } }) => void;
+  reply?: (name: string, message: JsonRpc) => void; raw?: (name: string, body: string) => void };
+
+async function rewriteReply(response: Response, name: string, intercept: Intercept) {
+  const body = await response.text();
+  if (!intercept.reply) {
+    intercept.raw?.(name, body);
+    return new Response(body, { status: response.status, headers: response.headers });
+  }
+  const edit = (text: string) => { const message = JSON.parse(text) as JsonRpc; intercept.reply!(name, message); return JSON.stringify(message); };
+  const stream = (response.headers.get("content-type") ?? "").includes("event-stream");
+  const rewritten = stream
+    ? body.split("\n").map((line) => line.startsWith("data: ") && line.length > 6 ? "data: " + edit(line.slice(6)) : line).join("\n")
+    : edit(body);
+  // Record what the Genie client actually receives.
+  intercept.raw?.(name, rewritten);
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return new Response(rewritten, { status: response.status, headers });
+}
+
+export async function scenarioServer(beforeTool?: (name: string) => Promise<void>, loseReply?: (name: string) => boolean, intercept?: Intercept) {
   vi.stubEnv("DATABASE_URL", testDatabaseUrl!);
   vi.stubEnv("VERCEL", "");
   vi.stubEnv("LLM_PROVIDER", "fixture");
@@ -32,11 +55,12 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
     if (path === "/api/profile") return putProfile(req);
     if (path === "/api/cart/action") return cartAction(req);
     if (path.startsWith("/api/conversations/")) return detail(req, { params: Promise.resolve({ id: path.split("/").at(-1)! }) });
-    if ((beforeTool || loseReply) && req.method === "POST") {
+    if ((beforeTool || loseReply || intercept) && req.method === "POST") {
       const packet = await req.clone().json();
       if (packet.method === "tools/call") {
         await beforeTool?.(packet.params.name);
-        const response = await mcp(req);
+        intercept?.request?.(packet);
+        const response = intercept ? await rewriteReply(await mcp(req), packet.params.name, intercept) : await mcp(req);
         if (loseReply?.(packet.params.name)) {
           await response.arrayBuffer();
           return new Response(null, { status: 503 });

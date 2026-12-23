@@ -102,6 +102,18 @@ function currentState(context: ChatContext, state: unknown): ConversationState {
   return saved.data;
 }
 
+/** Conversation state for the owner's browser: unrevealed saved choices are server-only. */
+export function publicState(state: ConversationState): ConversationState {
+  const strip = (list: ConversationState["list"]) => {
+    if (!list) return list;
+    const visible = { ...list };
+    delete visible.hidden;
+    delete visible.basis;
+    return visible;
+  };
+  return { ...state, list: strip(state.list), previousList: strip(state.previousList) };
+}
+
 function publicTurn(row: TurnRow): PublicTurn {
   return {
     id: row.id, user_text: row.userText, status: row.status,
@@ -203,7 +215,7 @@ export function getConversation(context: ChatContext, id: string, cursor?: strin
     const detail = {
       id: row.id,
       revision: row.revision,
-      state: currentState(context, row.state),
+      state: publicState(currentState(context, row.state)),
       turns: rows.slice(0, 20).reverse().map(publicTurn),
       next_cursor: rows.length > 20 ? rows[19].id : null,
     };
@@ -244,17 +256,20 @@ export function claimTurn(context: ChatContext, input: ChatInput, safeText: stri
     if (running) return { kind: "error", error: new ChatError(409, "TURN_BUSY", "Another search is already running in this conversation.") } as const;
     const state = currentState(context, room.state);
     const recent = await tx.select({ result: turns.result }).from(turns).where(and(scope, eq(turns.status, "complete")))
-      .orderBy(desc(turns.createdAt), desc(turns.id)).limit(6);
+      .orderBy(desc(turns.createdAt), desc(turns.id)).limit(12);
     const [turn] = await tx.insert(turns).values({
       ownerId: context.ownerId, conversationId: room.id, clientId: input.client_id, baseRevision: room.revision,
       inputDigest: digest, userText: safeText, status: "running",
       leaseUntil: sql`clock_timestamp() + interval '45 seconds'`,
     }).returning();
+    // Offers shown in recent turns, newest first, so saved numbered choices can be restored without a new search.
+    const shown = new Map<string, NonNullable<ChatResult["offers"]>[number]>();
+    for (const row of recent) for (const offer of row.result?.offers ?? []) if (!shown.has(offer.best.dish_id)) shown.set(offer.best.dish_id, offer);
     const choices = state.choices.flatMap((id) => {
-      const offer = recent.flatMap((row) => row.result?.offers ?? []).find((offer) => offer.best.dish_id === id);
+      const offer = shown.get(id);
       return offer ? [offer] : [];
     });
-    return { kind: "new", turn, state, choices, revision: room.revision } as const;
+    return { kind: "new", turn, state, choices, shown, revision: room.revision } as const;
   });
 }
 

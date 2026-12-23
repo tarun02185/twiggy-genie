@@ -32,11 +32,13 @@ export async function deliver(ownerId: string, dishIds: string[], secondsAgo: nu
   const db = getDatabase();
   const lines = await db.select({ id: dishes.id, name: dishes.name, price: dishes.pricePaise, restaurantId: dishes.restaurantId, restaurant: restaurants.name })
     .from(dishes).innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId)).where(inArray(dishes.id, dishIds));
-  const placedAt = sql`clock_timestamp() - make_interval(secs => ${secondsAgo})`;
+  // One database instant for every timestamp, so the preview expiry check holds exactly.
+  const { rows } = await db.execute<{ at: string }>(sql`select (clock_timestamp() - make_interval(secs => ${secondsAgo}))::text as at`);
+  const placedAt = sql`${rows[0].at}::timestamptz`;
   const [preview] = await db.insert(previews).values({
     ownerId, tokenDigest: randomBytes(32), mode: "personal", binding: "test:" + randomUUID(), cartVersion: 0, profileRevision: 0,
     snapshot: {} as never, required: 1, approved: 1, status: "consumed", createdAt: placedAt as never,
-    expiresAt: sql`clock_timestamp() - make_interval(secs => ${secondsAgo}) + interval '5 minutes'` as never, consumedAt: placedAt as never,
+    expiresAt: sql`${rows[0].at}::timestamptz + interval '5 minutes'` as never, consumedAt: placedAt as never,
   }).returning({ id: previews.id });
   const [order] = await db.insert(orders).values({
     ownerId, previewId: preview.id, restaurantId: lines[0].restaurantId, restaurantName: lines[0].restaurant, addressSnapshot: { address: "Test" } as never,
@@ -45,6 +47,11 @@ export async function deliver(ownerId: string, dishIds: string[], secondsAgo: nu
   }).returning({ id: orders.id });
   await db.insert(orderItems).values(lines.map((line) => ({ ownerId, orderId: order.id, dishId: line.id, name: line.name, unitPaise: line.price, quantity: 10, metadata: {} })));
   return order.id;
+}
+
+/** Test-database only: clear the per-minute sign-up window so a suite can create many isolated identities. */
+export async function resetSignupWindow() {
+  await getDatabase().execute(sql`delete from rate_windows where bucket like '/api/auth/%'`);
 }
 
 export async function removeOrders(ownerId: string) {

@@ -4,8 +4,13 @@ import { CommerceError } from "../commerce/error";
 import { genieReviewId, decideReview, readReview } from "../commerce/checkout";
 import { mergeRestrictions, normalizedName } from "../commerce/policy";
 import { baseDishName, unmetPreferences } from "../commerce/ranking";
+import { dishProfile, familyTags, isKnownBase, mealAt, type Meal } from "../commerce/dish-map";
 import type { ActiveList, ChatAction, ChatInput, ChatResult, ConversationState, ListItem, ToolTrace, ToolUsage } from "../contracts/chat";
-import type { Cart, Dish, Filters, Offer, Preferences, Restaurant } from "../contracts/discovery";
+import type { Cart, Dish, Filters, Offer, Preferences, Restaurant, SearchPreferences } from "../contracts/discovery";
+import { loadDeliveredHistory } from "../memory/history";
+import { buildTaste, topRepeats, type ReorderEvidence } from "../memory/taste";
+import { recommendationSettings } from "../server/recommendations";
+import { readReasons, reasonText } from "./reasons";
 import { claimTurn, recordControl, recordEdit } from "../db/repositories/conversations";
 import { openDiscoveryClient, type ToolInput, type ToolName, type ToolOutput } from "../mcp/client";
 import { configuredMcpEndpoint } from "../mcp/endpoint";
@@ -39,12 +44,67 @@ function itemOf(offer: Offer): ListItem {
 }
 const referable = (item: ListItem): Referable => ({ id: item.id, name: item.name, price: item.price, spice: item.spice });
 
-function preferenceFor(soft: ConversationState["soft"]): Preferences | undefined {
-  const prefer: Preferences = {};
+function preferenceFor(soft: ConversationState["soft"]): SearchPreferences | undefined {
+  const prefer: SearchPreferences = {};
   if (soft.spice === "hot") prefer.min_spice = 4;
   if (soft.spice === "mild") prefer.max_spice = 2;
   if (soft.cuisine) prefer.cuisine = soft.cuisine;
+  if (soft.meal) prefer.meal = soft.meal;
   return Object.keys(prefer).length ? prefer : undefined;
+}
+
+/** Menus take the shared preferences only; a named meal is a search preference. */
+function menuPreference(prefer: SearchPreferences | undefined): Preferences | undefined {
+  if (!prefer) return undefined;
+  const rest: Preferences = { ...prefer };
+  delete (rest as SearchPreferences).meal;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+/** A meal the customer names explicitly. Never derived from the clock. */
+export function namedMeal(text: string): Meal | undefined {
+  const match = /\b(breakfast|lunch|snacks?|tea[- ]?time|evening snack|dinner|supper)\b/i.exec(text)?.[1].toLowerCase();
+  if (!match) return undefined;
+  return match.startsWith("snack") || match.startsWith("tea") || match === "evening snack" ? "snack" : match === "supper" ? "dinner" : match as Meal;
+}
+
+/** True when a message asks only for meal ideas ("Show me lunch ideas"): a broad search, no model needed. */
+export function mealOnly(text: string): boolean {
+  if (!namedMeal(text)) return false;
+  const rest = text.toLowerCase().replace(/['’]/g, "")
+    .replace(/\b(?:tea[- ]?time|evening)\s+snacks?\b|\b(?:breakfast|lunch|snacks?|dinner|supper)\b/g, " ")
+    .replace(/\b(?:please|can|could|would|you|i|me|us|we|show|suggest|give|recommend|find|get|some|any|a|few|good|nice|what|whats|is|are|should|eat|have|order|for|my|today|tonight|now|ideas?|suggestions?|options?|recommendations?|picks?)\b/g, " ")
+    .replace(/[^a-z]+/g, "");
+  return rest === "";
+}
+
+/** Dish bases or families excluded for this request: "no dosa today", "anything but biryani". */
+export function dishExclusions(text: string): { exclude: string[]; rest: string } {
+  const exclude: string[] = [];
+  const rest = text.replace(/\b(?:no|not|without|except|other than|anything but|nothing but|skip)\s+(?:any\s+|more\s+)?((?:[a-z]+[- ]?){1,3}?)(?=\s*(?:today|tonight|now|this time|please|for now|[,.!?;]|$|\s(?:something|anything|instead|but|and|or)\b))/gi, (whole, phrase: string) => {
+    const words = normalizedName(phrase).split(" ");
+    for (let size = words.length; size > 0; size--) {
+      const candidate = words.slice(0, size).join(" ").replace(/s$/, "");
+      const plain = words.slice(0, size).join(" ");
+      const found = [plain, candidate].find((value) => familyTags.has(value) || isKnownBase(value));
+      if (found) { exclude.push(found); return " "; }
+    }
+    return whole;
+  });
+  return { exclude: [...new Set(exclude)].slice(0, 6), rest: rest.replace(/\s+/g, " ").trim() };
+}
+
+function excluded(offer: Offer, exclude: readonly string[] | undefined) {
+  if (!exclude?.length) return false;
+  const profile = dishProfile(offer.best.name);
+  return exclude.some((value) => profile.base === value || profile.families.includes(value));
+}
+
+/** Stable text for the restrictions a saved batch was ranked under. */
+function basisOf(filters: Filters, request: ActiveList["request"]) {
+  const sort = (value: unknown): unknown => Array.isArray(value) ? value.map(sort)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sort(item)])) : value;
+  return JSON.stringify(sort({ filters, extra: request.extra ?? null, prefer: request.prefer ?? null, query: request.query ?? null, exclude: request.exclude ?? null })).slice(0, 2_000);
 }
 
 function cautionWords(avoid: readonly string[]) {
@@ -66,6 +126,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   const notes: string[] = [];
   let remind = false;
   let searched = false;
+  // P07.6: personalized recommendations for signed-in Genie with a feature switch on.
+  const settings = recommendationSettings();
+  const personal = context.mode === "web" && (settings.memory || settings.time);
+  // Rendered, allowlisted explanations for offers returned in this turn. Raw metadata is never kept.
+  const explained = new Map<string, string>();
   const end = (assistant: string, actions?: ChatAction[]) => {
     if (actions?.length) output.actions = actions.slice(0, 4);
     // While an allergy is unresolved, every list carries a reminder of how it is being handled.
@@ -106,9 +171,15 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       emit({ name, phase: "start" });
       let code = "UNAVAILABLE";
       try {
-        const reply = await client.call(name, args);
+        const { output: reply, meta } = await client.detailed(name, args);
         if (reply.error || !reply.data) throw new CommerceError(reply.error?.code ?? code, reply.error?.message ?? "This action is unavailable.", reply.error?.retryable, reply.error?.details);
         code = "OK";
+        if (name === "search_restaurants" && personal && (args as ToolInput<"search_restaurants">).group === "dish") {
+          // The trusted adapter: validate the private entry against the returned offers, keep display text only.
+          const matches = (reply.data as ToolOutput<"search_restaurants">["data"])!.matches;
+          const reasons = readReasons(meta, matches);
+          for (const offer of matches) if (!explained.has(offer.best.dish_id)) explained.set(offer.best.dish_id, reasonText(reasons.get(offer.best.dish_id), offer));
+        }
         return reply.data as NonNullable<ToolOutput<N>["data"]>;
       } catch (error) {
         if (error instanceof CommerceError) code = error.code;
@@ -247,9 +318,19 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (state.list) return state.list.items;
     return claim.choices.map(itemOf);
   }
+  /** A list item with this turn's rendered explanation, when one exists. */
+  function itemFor(offer: Offer, label?: { badge: NonNullable<ListItem["badge"]>; reason: string }): ListItem {
+    const reason = label?.reason ?? explained.get(offer.best.dish_id);
+    return { ...itemOf(offer), ...(reason && { reason: reason.slice(0, 140) }), ...(label && { badge: label.badge }) };
+  }
+  function showReasons(items: ListItem[]) {
+    const reasons = items.filter((item) => item.reason || item.badge).slice(0, 25)
+      .map((item) => ({ dish_id: item.id, text: item.reason ?? "", ...(item.badge && { badge: item.badge }) }));
+    if (reasons.length) output.reasons = reasons;
+  }
   function showList(kind: ActiveList["kind"], offers: Offer[], request: ActiveList["request"],
-    meta: { next_offset: number | null; total?: number; matching?: number; title: string }, append = false) {
-    const items = offers.map(itemOf);
+    meta: { next_offset: number | null; total?: number; matching?: number; title: string }, append = false, labels?: Map<string, { badge: NonNullable<ListItem["badge"]>; reason: string }>) {
+    const items = offers.map((offer) => itemFor(offer, labels?.get(offer.best.dish_id)));
     let start = 1;
     if (append && state.list && state.list.kind === kind) {
       start = state.list.items.length + 1;
@@ -268,6 +349,66 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       ...(request.restaurantId && { restaurant_id: request.restaurantId }),
       ...(kind === "replacements" && state.replace && { replacing: { dish_id: state.replace.dishId, name: state.replace.name, quantity: state.replace.quantity } }),
     };
+    showReasons(items);
+  }
+
+  // ---- P07.6 saved batches -------------------------------------------------------------
+  // A personalized list keeps up to 25 ranked choices in owner-bound state. Ten are revealed
+  // first, then ten, then five; a clock change or a new delivery cannot reorder them.
+  // Hidden choices never reach the browser, the model or the ordinal resolver.
+  const batchSize = 25;
+  const listFilters = (list: ActiveList): Filters => ({ ...reads(), ...list.request.extra && mergeRestrictions(reads(), list.request.extra), query: list.request.query });
+
+  function showBatch(offers: Offer[], request: ActiveList["request"], meta: { next_offset: number | null; matching?: number; title: string; welcome?: boolean },
+    labels?: Map<string, { badge: NonNullable<ListItem["badge"]>; reason: string }>, visibleCount = pageSize) {
+    const visible = offers.slice(0, visibleCount);
+    const hidden = offers.slice(visibleCount, batchSize).map((offer) => {
+      const reason = explained.get(offer.best.dish_id);
+      return { offer, ...(reason && { reason: reason.slice(0, 140) }) };
+    });
+    showList("recommendations", visible, request, meta, false, labels);
+    state.list = { ...state.list!, hidden, basis: basisOf(reads(), request), ...(meta.welcome && { welcome: true }) };
+    output.list = { ...output.list!, next_offset: hidden.length || meta.next_offset !== null ? state.list.items.length : null, ...(meta.welcome && { welcome: true }) };
+  }
+
+  /** Reveal saved or newly found choices, appending to the same numbered list. */
+  function reveal(list: ActiveList, revealed: { offer: Offer; reason?: string }[], hidden: { offer: Offer; reason?: string }[], next: number | null) {
+    const start = list.items.length + 1;
+    const items = revealed.map(({ offer, reason }) => ({ ...itemOf(offer), ...(reason && { reason }) }));
+    state.list = { ...list, items: [...list.items, ...items].slice(0, 60), hidden, next_offset: next };
+    state.choices = state.list.items.map((item) => item.id);
+    state.topic = "list";
+    output.offers = revealed.map(({ offer }) => offer);
+    output.list = { kind: list.kind, start, title: list.title, total: list.total, matching: list.matching,
+      next_offset: (hidden.length || next !== null) && state.list.items.length < 60 ? state.list.items.length : null, ...(list.welcome && { welcome: true }) };
+    showReasons(items);
+    return start;
+  }
+
+  /** Beyond the saved batch: rescan from offset zero, skipping every saved ID, within the call budget. */
+  async function continueBatch(list: ActiveList) {
+    if (list.items.length >= 60) return end("This list already has 60 options, the most I keep at once. Narrow the search to see others.");
+    const saved = new Set([...list.items.map((item) => item.id), ...(list.hidden ?? []).map((entry) => entry.offer.best.dish_id)]);
+    const fresh: Offer[] = [];
+    let offset = 0;
+    let ended = false;
+    while (fresh.length < pageSize && calls < limit) {
+      const page = await call("search_restaurants", { filters: listFilters(list), prefer: list.request.prefer, limit: batchSize, offset, group: list.request.group ?? "dish" });
+      for (const offer of page.matches) {
+        if (!saved.has(offer.best.dish_id) && !excluded(offer, list.request.exclude)) { saved.add(offer.best.dish_id); fresh.push(offer); }
+      }
+      if (page.next_offset === null) { ended = true; break; }
+      offset = page.next_offset;
+    }
+    if (!fresh.length) {
+      if (ended) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + (summary() || "your profile") + "."); }
+      return end("I've checked as far as I can in one step without finding new options. Ask for more again, or narrow the search.");
+    }
+    const room = 60 - list.items.length;
+    const shown = fresh.slice(0, Math.min(pageSize, room));
+    const rest = fresh.slice(shown.length, shown.length + batchSize).map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) }));
+    const start = reveal(list, shown.map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) })), rest, ended ? null : offset);
+    return end("Here are options " + start + " to " + (start + shown.length - 1) + ".");
   }
 
   async function fetchPage(list: ActiveList, offset: number, size: number) {
@@ -279,7 +420,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (list.kind === "replacements" && list.request.source) {
       await recordEdit(context, claim.turn, { operation: "find_replacement", source: list.request.source, lessSpicy: Boolean(list.request.lessSpicy), expectedVersion: state.cartVersion });
     }
-    const menu = await call("get_menu", { restaurant_id: list.request.restaurantId!, filters, prefer: list.request.prefer, limit: size, offset });
+    const menu = await call("get_menu", { restaurant_id: list.request.restaurantId!, filters, prefer: menuPreference(list.request.prefer), limit: size, offset });
     return { offers: menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), next_offset: menu.next_offset, matching: menu.matching, total: menu.total, restaurant: menu.restaurant };
   }
 
@@ -580,12 +721,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       reference = anchor ? anchor.name + " (" + rupees(price) + ")" : "the top suggestions (from " + rupees(price) + ")";
     }
     const request = { ...list.request, prefer, ...(Object.keys(extra).length && { extra }) };
-    const page = await fetchPage({ ...list, request }, 0, pageSize);
-    const offers = anchor ? page.offers.filter((offer) => offer.best.dish_id !== anchor.id) : page.offers;
+    const batched = personal && list.kind === "recommendations";
+    const page = await fetchPage({ ...list, request }, 0, batched ? batchSize : pageSize);
+    const offers = (anchor ? page.offers.filter((offer) => offer.best.dish_id !== anchor.id) : page.offers).filter((offer) => !excluded(offer, request.exclude));
     if (!offers.length) return end("I couldn't find anything " + word + " than " + reference + " that fits " + summary() + ".");
-    showList(list.kind, offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
-    const unmet = offers.filter((offer) => unmetPreferences(offer, prefer).length).length;
-    return end(unmet === offers.length && change.kind !== "cheaper" ? "Nothing " + word + " than " + reference + " fits " + summary() + ", so these are the closest I have."
+    if (batched) showBatch(offers, request, { next_offset: page.next_offset, matching: page.matching, title: list.title });
+    else showList(list.kind, offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
+    const unmet = offers.slice(0, pageSize).filter((offer) => unmetPreferences(offer, prefer).length).length;
+    return end(unmet === Math.min(offers.length, pageSize) && change.kind !== "cheaper" ? "Nothing " + word + " than " + reference + " fits " + summary() + ", so these are the closest I have."
       : "Here are " + word + " options than " + reference + " that fit " + summary() + ".");
   }
 
@@ -594,6 +737,132 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const list = state.list && state.list.kind !== "replacements" && state.list.items.some((item) => item.id === anchor.id) ? state.list
       : { kind: "recommendations" as const, items: [anchor], request: { group: "dish" as const }, next_offset: null, title: "Recommendations" };
     return refineList(list, change, anchor);
+  }
+
+  // ---- P07.6 preference memory -----------------------------------------------------------
+  type Label = { badge: NonNullable<ListItem["badge"]>; reason: string };
+  const menus = new Map<string, { restaurant: Restaurant; dishes: Dish[] } | null>();
+
+  /** Confirm an exact remembered dish against the current offer: the search pool, else one scoped menu read. */
+  async function verify(candidate: ReorderEvidence, pool: readonly Offer[]): Promise<Offer | null> {
+    const listed = pool.find((offer) => offer.best.dish_id === candidate.dishId);
+    if (listed) return listed;
+    if (!menus.has(candidate.restaurantId)) {
+      if (calls >= limit - 1 || menus.size >= 3) return null;
+      try {
+        const menu = await call("get_menu", { restaurant_id: candidate.restaurantId, filters: reads(), limit: batchSize });
+        menus.set(candidate.restaurantId, { restaurant: menu.restaurant, dishes: menu.dishes });
+      } catch (error) {
+        if (!(error instanceof CommerceError)) throw error;
+        menus.set(candidate.restaurantId, null);
+      }
+    }
+    const menu = menus.get(candidate.restaurantId);
+    const dish = menu?.dishes.find((entry) => entry.dish_id === candidate.dishId);
+    return menu && dish ? { restaurant: menu.restaurant, best: dish } : null;
+  }
+
+  function reorderLabel(evidence: ReorderEvidence, offer: Offer, usual: boolean): Label {
+    const now = rupees(offer.best.price) + " now";
+    if (usual) return { badge: "Your usual", reason: "Ordered " + evidence.count + " times · " + now };
+    if (evidence.latest) return { badge: "Ordered last time", reason: "From your last delivered order · " + now };
+    return { badge: "Ordered before", reason: (evidence.count > 1 ? "Ordered " + evidence.count + " times" : "From an earlier order") + " · " + now };
+  }
+
+  async function readTaste() {
+    try {
+      return buildTaste(await loadDeliveredHistory(context.db, context.ownerId));
+    } catch {
+      return null;
+    }
+  }
+
+  /** At most one verified reorder card: a unique usual, else the latest delivery, else an earlier one. */
+  async function reorderCard(pool: readonly Offer[], exclude?: readonly string[]) {
+    const taste = settings.memory ? await readTaste() : null;
+    if (!taste?.orders) return null;
+    const rank = (id: string) => { const index = pool.findIndex((offer) => offer.best.dish_id === id); return index < 0 ? Infinity : index; };
+    const all = [...taste.reorder.values()];
+    const tops = topRepeats(taste);
+    const usual = tops.length === 1 ? tops[0] : null;
+    const latest = all.filter((entry) => entry.latest).sort((a, b) => rank(a.dishId) - rank(b.dishId) || a.dishId.localeCompare(b.dishId));
+    const earlier = all.filter((entry) => !entry.latest).sort((a, b) => b.count - a.count || a.newest - b.newest || a.dishId.localeCompare(b.dishId));
+    const candidates = [...(usual ? [usual] : []), ...latest, ...earlier].filter((entry, index, list) => list.findIndex((other) => other.dishId === entry.dishId) === index);
+    for (const candidate of candidates.slice(0, 6)) {
+      if (exclude?.length && exclude.some((value) => dishProfile(candidate.name).base === value || dishProfile(candidate.name).families.includes(value))) continue;
+      const offer = await verify(candidate, pool);
+      if (offer) return { offer, label: reorderLabel(candidate, offer, candidate === usual) };
+    }
+    return null;
+  }
+
+  /** Up to three distinct base dishes for a new empty chat; one place may be a verified reorder card. */
+  async function welcome(exclude?: string[]) {
+    if (state.list || state.pending || state.reviewId || state.replace) return end("What would you like to eat?");
+    if (!personal) return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
+    const meal = settings.time ? mealAt(settings.now) : null;
+    const request: ActiveList["request"] = { group: "dish", ...(exclude?.length && { exclude }) };
+    const found = await call("search_restaurants", { filters: reads(), limit: batchSize, group: "dish" });
+    const pool = found.matches.filter((offer) => !excluded(offer, exclude));
+    const reorder = await reorderCard(pool, exclude);
+    const cards: Offer[] = [];
+    const labels = new Map<string, Label>();
+    const bases = new Set<string>();
+    if (reorder) { cards.push(reorder.offer); labels.set(reorder.offer.best.dish_id, reorder.label); bases.add(dishProfile(reorder.offer.best.name).base); }
+    // Distinct bases (no sizes, combos or copies from other restaurants), varying restaurants where possible.
+    for (const pass of [true, false]) {
+      for (const offer of pool) {
+        if (cards.length >= 3) break;
+        const base = dishProfile(offer.best.name).base;
+        if (bases.has(base) || (pass && cards.some((card) => card.restaurant.restaurant_id === offer.restaurant.restaurant_id))) continue;
+        bases.add(base);
+        cards.push(offer);
+      }
+    }
+    if (calls < limit) await liveCart().catch(() => undefined);
+    if (!cards.length) return end("Nothing fits " + (summary() || "your profile") + " right now. Tell me what you'd like and I'll look again.");
+    showBatch(cards, request, { next_offset: 0, matching: undefined, title: meal ? meal[0].toUpperCase() + meal.slice(1) + " ideas for you" : "Ideas for you", welcome: true }, labels, 3);
+    const scope = summary();
+    const lead = (meal ? "Here are a few " + meal + " ideas" : "Here are a few ideas") + (scope ? " that fit " + scope : "") + ".";
+    const again = reorder ? " " + reorder.offer.best.name + " is " + (reorder.label.badge === "Your usual" ? "your usual" : reorder.label.badge === "Ordered last time" ? "what you ordered last time" : "something you've ordered before") + ", at today's price." : "";
+    const cart = output.cart?.items.length ? " " + cartLine(output.cart) + " A dish from another restaurant would need a cart switch, and I'll ask first." : "";
+    return end(lead + again + cart + " Pick one, or tell me what you're in the mood for.");
+  }
+
+  /** "My usual" and "order again": verified exact past dishes, never an automatic order. */
+  async function remembered(kind: "usual" | "again") {
+    const taste = await readTaste();
+    if (!taste) return end("I can't check your past orders right now. What would you like to eat?");
+    if (!taste.orders) return end("You don't have a delivered order yet, so there's nothing to repeat. What would you like to eat?");
+    const tops = kind === "usual" ? topRepeats(taste) : [];
+    const latest = [...taste.reorder.values()].filter((entry) => entry.latest).sort((a, b) => a.dishId.localeCompare(b.dishId));
+    const candidates = tops.length ? tops.slice(0, 3) : latest.slice(0, 5);
+    const offers: Offer[] = [];
+    const labels = new Map<string, Label>();
+    const missing: ReorderEvidence[] = [];
+    for (const candidate of candidates) {
+      const offer = await verify(candidate, []);
+      if (offer) { offers.push(offer); labels.set(offer.best.dish_id, reorderLabel(candidate, offer, tops.length === 1)); } else missing.push(candidate);
+    }
+    const note = kind === "usual" && !tops.length ? "You haven't ordered anything more than once yet. " : "";
+    if (!offers.length) {
+      // Explain the conflict and offer verified alternatives; a similar dish never replaces it silently.
+      const first = candidates[0];
+      const why = "isn't available with your current settings — the restaurant may be closed, or it no longer fits your restrictions, budget or cart";
+      const query = baseDishName(first.name);
+      const similar = calls < limit ? await call("search_restaurants", { filters: { ...reads(), query }, limit: pageSize, group: "dish" }).catch(() => null) : null;
+      const others = similar?.matches.filter((offer) => offer.best.dish_id !== first.dishId) ?? [];
+      if (others.length) showBatch(others, { query, group: "dish" }, { next_offset: similar!.next_offset, matching: similar!.matching, title: "Similar to " + first.name });
+      return end(note + first.name + " " + why + "." + (others.length ? " Here are similar options that do fit." : " What would you like instead?"));
+    }
+    showList("recommendations", offers, { group: "dish" }, { next_offset: null, matching: offers.length, title: kind === "usual" && tops.length ? "Your usual" : "Order again" }, false, labels);
+    const gone = missing.length ? " " + joinWords(missing.map((entry) => entry.name)) + (missing.length === 1 ? " isn't" : " aren't") + " available with your current settings." : "";
+    if (tops.length > 1 && offers.length > 1) {
+      return end("You've ordered " + joinWords(offers.map((offer) => offer.best.name)).replace(/ and ([^,]*)$/, " and $1") + " equally often. Which one would you like?" + gone);
+    }
+    const lead = kind === "usual" && tops.length ? "Your usual is " : note + "Last time you ordered ";
+    return end(lead + joinWords(offers.map((offer) => offer.best.name + " from " + offer.restaurant.name + " (" + rupees(offer.best.price) + " now)")) + "." + gone
+      + " Tell me which to add, or tap Add to cart — nothing is ordered until you review and confirm.");
   }
 
   // ---- Main turn -----------------------------------------------------------------------
@@ -621,6 +890,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       else state.cartVersion++;
       return end("Your order is placed. You can track it from the receipt.");
     }
+    if (selection?.kind === "welcome") return await welcome();
     // An unresolved allergy can be answered now or in any later turn.
     const shortAnswer = (state.caution || pending?.kind === "restriction") && /^(?:both|peanuts?(?: and tree nuts?)?|tree nuts?)[.!]?$/i.test(text);
     if (shortAnswer) text = "avoid " + (/^both/i.test(text) ? "peanuts and tree nuts" : text);
@@ -653,6 +923,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const revisionIntent = fromButton ? null : budgetIntent(text);
     if (revisionIntent && state.pending?.kind !== "restriction") return await handleBudget(revisionIntent);
 
+    // "No dosa today": a dish exclusion for this request only, never an allergy or a saved preference.
+    const exclusion = personal && !fromButton ? dishExclusions(text) : { exclude: [], rest: text };
+    if (exclusion.exclude.length) text = exclusion.rest;
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
@@ -761,13 +1034,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const restaurants = [...new Set(visible.map((item) => item.restaurant_id))];
       const restaurantId = /^R\d{3}$/.test(ref ?? "") ? ref : fromRef?.restaurant_id ?? named?.restaurant_id ?? (restaurants.length === 1 ? restaurants[0] : undefined);
       if (!restaurantId) return end("Which restaurant's menu should I open? Use View menu on one of the options, or tell me the restaurant name.");
-      const menu = await call("get_menu", { restaurant_id: restaurantId, filters: reads(), prefer: preferenceFor(state.soft), limit: pageSize });
+      const menu = await call("get_menu", { restaurant_id: restaurantId, filters: reads(), prefer: menuPreference(preferenceFor(state.soft)), limit: pageSize });
       const matching = menu.matching ?? menu.dishes.length;
       if (!menu.restaurant.is_open) return end(menu.restaurant.name + " is closed right now, so it can't take orders.");
       if (!matching) {
         return end(menu.restaurant.name + " has " + pluralize(menu.total ?? 0, "dish", "dishes") + ", but none fit " + summary() + ". Browse the full menu to see why each one is unavailable.");
       }
-      showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId, prefer: preferenceFor(state.soft) },
+      showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId, prefer: menuPreference(preferenceFor(state.soft)) },
         { next_offset: menu.next_offset, matching, total: menu.total, title: menu.restaurant.name + " menu" });
       const shown = menu.dishes.length < matching ? " Here are the first " + menu.dishes.length + "." : "";
       const total = menu.total ?? matching;
@@ -782,6 +1055,24 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (selection?.kind === "more" || moreIntent.test(text) || (selection?.kind === "action" && selection.ref === "more")) {
       const list = state.list;
       if (!list) return end("I don't have a list to continue yet. What would you like to see?");
+      if (list.basis !== undefined && list.kind === "recommendations") {
+        if (list.basis !== basisOf(reads(), list.request)) {
+          // Restrictions changed since this batch was ranked: never reveal stale choices; present a clearly new list.
+          const found = await call("search_restaurants", { filters: listFilters(list), prefer: list.request.prefer, limit: batchSize, group: list.request.group ?? "dish" });
+          const offers = found.matches.filter((offer) => !excluded(offer, list.request.exclude));
+          if (!offers.length) return end("Your restrictions changed, and nothing in that list fits " + (summary() || "your profile") + " now. What would you like instead?");
+          showBatch(offers, list.request, { next_offset: found.next_offset, matching: list.request.exclude?.length ? undefined : found.matching, title: list.title });
+          return end("Your restrictions changed since that list, so here is a fresh one that fits " + (summary() || "your profile") + ".");
+        }
+        if (list.hidden?.length) {
+          const room = 60 - list.items.length;
+          const next = list.hidden.slice(0, Math.min(pageSize, room));
+          const start = reveal(list, next, list.hidden.slice(next.length), list.next_offset);
+          return end("Here are options " + start + " to " + (start + next.length - 1) + (list.matching ? " of " + list.matching : "") + ".");
+        }
+        if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + (summary() || "your profile") + " are shown above.");
+        return await continueBatch(list);
+      }
       if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + summary() + " are shown above.");
       const page = await fetchPage(list, list.next_offset, pageSize);
       if (!page.offers.length) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + summary() + "."); }
@@ -793,6 +1084,20 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (backIntent.test(text)) {
       const previous = state.previousList;
       if (!previous) return end("There isn't an earlier list in this conversation. What would you like to see?");
+      const restored = previous.items.map((item) => claim.shown.get(item.id));
+      if (personal && previous.basis !== undefined && previous.basis === basisOf(reads(), previous.request) && restored.every(Boolean)) {
+        // Same numbers, same order, no new ranking. Every action is still validated again by the server.
+        const current = state.list;
+        state.list = previous;
+        state.previousList = current;
+        state.choices = previous.items.map((item) => item.id);
+        state.topic = "list";
+        output.offers = (restored as Offer[]).slice(0, 25);
+        output.list = { kind: previous.kind, start: 1, title: previous.title, total: previous.total, matching: previous.matching,
+          next_offset: previous.hidden?.length || previous.next_offset !== null ? previous.items.length : null, ...(previous.welcome && { welcome: true }) };
+        showReasons(previous.items.slice(0, 25));
+        return end("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".");
+      }
       const page = await fetchPage(previous, 0, Math.min(25, Math.max(pageSize, previous.items.length)));
       if (!page.offers.length) return end("None of the earlier options fit your current restrictions any more. What would you like instead?");
       const current = state.list;
@@ -833,6 +1138,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end(lines.join("\n") + "\n" + cheapest.name + " is the cheaper pick" + (fastest !== cheapest ? ", and " + fastest.name + " arrives sooner." : " and arrives sooner too."));
     }
 
+    if (personal && settings.memory && !exclusion.exclude.length) {
+      if (/\b(?:my usual|the usual|usual order|my regular(?: order)?)\b/i.test(text)) return await remembered("usual");
+      if (/\b(?:order again|reorder|re-order|same (?:as|order as) (?:last time|before)|what i (?:had|ordered|got) (?:last time|before)|my last order)\b/i.test(text)) return await remembered("again");
+    }
     let command = editIntent(text);
     const change = refinement(text);
     let preferenceOnly = false;
@@ -1026,10 +1335,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
 
     const food = requestedFood(text);
-    if (/^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
+    const exclude = exclusion.exclude.length ? exclusion.exclude : undefined;
+    if (!exclude && /^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
       return end("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?");
     }
-    const plan: Proposal | null = preferenceOnly ? { action: "search", hard: {}, soft: {}, unresolved: [] }
+    // An exclusion with no named food ("no dosa today, something different") is a broad request.
+    const plan: Proposal | null = preferenceOnly || (exclude && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
       : food && hasExplicitFoodIntent(text, food)
         ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
         : await proposeIntent(text, signal, usage);
@@ -1038,7 +1349,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // A request that names a food is searched even if the model wanted to clarify; the results are the question.
     // If the model named none, try the message's own food words; an empty search falls back to asking.
     const guessed = needsClarification && !food?.query && !foodTerms(plan.query) ? foodWordsFromText(text) : undefined;
-    if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length) {
+    if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length && !exclude) {
       return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
     }
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
@@ -1054,7 +1365,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Soft taste preferences are temporary: a new request replaces the previous one.
     const softSpice = hot || change?.kind === "spicier" ? "hot" as const
       : /\b(?:mild|not too spicy)\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
-    state.soft = { ...plan.soft, ...(softSpice && { spice: softSpice }) };
+    // A meal the customer names is sent as prefer.meal; it is never derived from the clock.
+    const meal = namedMeal(text);
+    state.soft = { ...plan.soft, ...(softSpice && { spice: softSpice }), ...(meal && { meal }) };
     if (!softSpice) delete state.soft.spice;
     if (plan.action === "set" && /\b(?:bump|bring|adjust|raise|lower|cut|set|change|make)\b.*\b(?:to|at)\b/i.test(text)) {
       const wanted = requestedQuantity(text);
@@ -1079,9 +1392,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const filters: Filters = { ...reads(), query };
     // Dish-level discovery across the catalogue unless the customer asks for restaurants.
     const group = /\b(?:restaurants?|places?|eater(?:y|ies)|outlets?|joints?)\b/i.test(text) ? "restaurant" as const : "dish" as const;
-    const result = await call("search_restaurants", { filters, prefer, limit: pageSize, group });
-    const scoped = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
+    // Personalized dish lists are saved as one ranked batch of up to 25 and revealed 10, 10, then 5.
+    const batched = personal && group === "dish";
+    const result = await call("search_restaurants", { filters, prefer, limit: batched ? batchSize : pageSize, group });
+    const named = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
       && (!dishWords || namedMatch(o.best.name, dishWords)));
+    const scoped = named.filter((offer) => !excluded(offer, exclude));
     // Restaurant results: prefer dishes named after the food. Dish results already put name matches first.
     const byName = query && !food?.restaurant && group === "restaurant" ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
     const eligible = byName.length ? byName : scoped;
@@ -1113,10 +1429,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end(query ? "I couldn't find " + query + " that fits " + summary() + ". What else would you like to try?"
         : "Nothing fits " + summary() + " right now. Which preference would you like to change?");
     }
-    const shownOffers = eligible;
-    const nextOffset = scoped.length === result.matches.length ? result.next_offset : null;
-    const matchingCount = scoped.length === result.matches.length ? result.matching : eligible.length;
-    showList("recommendations", shownOffers, { query, prefer, group }, { next_offset: nextOffset, matching: matchingCount, title: query ? "Options for " + query : "Recommendations" });
+    const shownOffers = batched ? eligible.slice(0, pageSize) : eligible;
+    const nextOffset = named.length === result.matches.length ? result.next_offset : null;
+    const matchingCount = exclude ? undefined : scoped.length === result.matches.length ? result.matching : eligible.length;
+    const request: ActiveList["request"] = { query, prefer, group, ...(exclude && { exclude }) };
+    const title = query ? "Options for " + query : prefer?.meal ? prefer.meal[0].toUpperCase() + prefer.meal.slice(1) + " ideas" : "Recommendations";
+    if (batched) showBatch(eligible, request, { next_offset: nextOffset, matching: matchingCount, title });
+    else showList("recommendations", shownOffers, request, { next_offset: nextOffset, matching: matchingCount, title });
     if (needsClarification) return end("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?");
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end("Which dish or cuisine would you like?");
@@ -1142,8 +1461,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (prefer && taste && exact < shown) {
       return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.");
     }
+    const without = exclude ? ", leaving out " + joinWords(exclude) : "";
     return end("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
-      + (query ? (group === "restaurant" ? " serving " : " for ") + query : "") + (scope ? " that fit " + scope : "") + ".");
+      + (query ? (group === "restaurant" ? " serving " : " for ") + query : prefer?.meal ? " for " + prefer.meal : "") + (scope ? " that fit " + scope : "") + without + ".");
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);

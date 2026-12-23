@@ -93,6 +93,8 @@ const descriptive = new Set(["something", "anything", "dish", "dishes", "food", 
   "good", "great", "delicious", "yummy", "hearty", "filling", "quick", "light", "heavy", "spicy", "mild", "hot", "healthy", "fresh",
   "craving", "crave", "some", "a", "an", "the", "with", "of", "for", "me", "please", "really", "very", "kind", "type", "style", "lovely",
   "proper", "simple", "warm", "fancy", "cheap", "cheaper", "affordable", "best", "top", "popular", "option", "options",
+  // A named meal is a ranking preference (prefer.meal), never a dish name to match.
+  "breakfast", "lunch", "dinner", "supper", "snack", "snacks", "idea", "ideas", "suggestion", "suggestions", "today", "tonight",
   // Restaurant-level phrasing: "restaurants serving dosa" searches for dosa.
   "restaurant", "restaurants", "place", "places", "outlet", "outlets", "eatery", "eateries", "joint", "joints", "serving", "serve", "serves",
   "selling", "sell", "sells", "offering", "offer", "offers", "that", "which", "where", "near", "nearby", "having", "has", "have"]);

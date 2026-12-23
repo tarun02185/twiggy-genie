@@ -1,4 +1,5 @@
 import type { Offer } from "../contracts/discovery";
+import type { Reason } from "../contracts/reasons";
 import { confidence, cosine, dishVector, type Taste } from "../memory/taste";
 import { dishProfile, fitRank, fitValue, type Meal } from "./dish-map";
 import { normalizedName } from "./policy";
@@ -11,10 +12,7 @@ import { diversify, type RankedOffer } from "./ranking";
 export const signals = ["affinity", "spice", "meal", "rating", "speed", "affordability", "familiarity"] as const;
 export type Signal = (typeof signals)[number];
 
-export type Reason =
-  | { code: "affinity"; evidence: { kind: "base" | "family" | "cuisine"; label: string } }
-  | { code: "meal"; evidence: { meal: Meal } }
-  | { code: "spice" | "rating" | "speed" | "affordability" | "familiarity" };
+export type { Reason };
 
 export type ScoreContext = {
   /** Owner taste from delivered orders, or null when memory is off or unavailable. */

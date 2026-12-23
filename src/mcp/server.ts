@@ -5,7 +5,7 @@ import { checkoutTools } from "../contracts/checkout";
 import { orderTools } from "../contracts/orders";
 import { getMenu, rankedSearch, type Personalization } from "../commerce/discovery";
 import { mealAt } from "../commerce/dish-map";
-import type { Reason } from "../commerce/recommend";
+import { reasonsKey, type Reason } from "../contracts/reasons";
 import { loadDeliveredHistory } from "../memory/history";
 import { buildTaste } from "../memory/taste";
 import { recommendationSettings } from "../server/recommendations";
@@ -15,9 +15,6 @@ import { placeOrder, previewOrder } from "../commerce/checkout";
 import { cancelOrder, trackOrder } from "../commerce/orders";
 import type { Database } from "../db/client";
 import type { McpPrincipal } from "../server/credentials";
-
-/** Private Genie explanation entries in the top-level tool result metadata. */
-export const reasonsKey = "twiggy.genie/reasons";
 
 async function result(name: DiscoveryTool | CartTool | keyof typeof checkoutTools | keyof typeof orderTools, traceId: string, run: () => Promise<object>): Promise<CallToolResult> {
   const started = Date.now();
