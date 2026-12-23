@@ -2,6 +2,39 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { testDatabaseUrl } from "../integration/database";
 
+test("failed signup and login let the user keep typing after an error", async ({ page, request, baseURL }) => {
+  test.skip(!testDatabaseUrl, "Set TEST_DATABASE_URL to the isolated test database.");
+  const account = { name: "Focus Diner", email: `focus-${randomUUID()}@example.com`, password: randomUUID() };
+  const registered = await request.post("/api/auth/sign-up/email", {
+    headers: { Origin: baseURL! }, data: account,
+  });
+  expect(registered.ok()).toBe(true);
+
+  for (const mode of ["signup", "login"] as const) {
+    const signingUp = mode === "signup";
+    await page.goto("/" + mode);
+    const fields = signingUp ? ["Name", "Email", "Password"] : ["Email", "Password"];
+    for (const label of fields) {
+      if (signingUp) await page.getByLabel("Name", { exact: true }).fill(account.name);
+      await page.getByLabel("Email", { exact: true }).fill(account.email);
+      await page.getByLabel("Password", { exact: true }).fill(signingUp ? account.password : "incorrect-password");
+      await page.getByRole("button", { name: signingUp ? "Sign up" : "Log in", exact: true }).click();
+      const alert = page.locator("form [role=alert]");
+      await expect(alert).toBeFocused();
+      if (signingUp) await expect(alert).toContainText("If you’ve signed up before, log in.");
+
+      const field = page.getByLabel(label, { exact: true });
+      await field.click();
+      await page.keyboard.press("End");
+      const before = await field.inputValue();
+      await page.keyboard.type("abc");
+      await expect(field).toBeFocused();
+      expect(await field.inputValue() === before + "abc").toBe(true);
+      await expect(alert).toHaveCount(0);
+    }
+  }
+});
+
 test("serves the evaluation token contract over HTTP", async ({ request }) => {
   test.skip(!testDatabaseUrl, "Set TEST_DATABASE_URL to the isolated test database.");
 

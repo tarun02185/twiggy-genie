@@ -11,6 +11,10 @@ import { Input } from "../ui/input";
 // The server renders a disabled form until React can capture credential edits.
 const subscribe = () => () => {};
 
+function focusNewError(node: HTMLParagraphElement | null) {
+  node?.focus();
+}
+
 export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: string | null }) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const signingUp = mode === "signup";
@@ -77,7 +81,7 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
 
   return (
     <>
-      <form className="mt-5 space-y-4" onSubmit={submit}>
+      <form className="mt-5 space-y-4" onSubmit={submit} onChange={() => setError("")}>
         {signingUp && (
           <div>
             <label className="mb-1 block text-sm font-semibold" htmlFor="account-name">Name</label>
@@ -110,7 +114,7 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
           </div>
           {signingUp && <p className="mt-1 text-sm text-muted-foreground" id="password-hint">Use 8 to 128 characters.</p>}
         </div>
-        {error && <p role="alert" tabIndex={-1} ref={(node) => node?.focus()} className="text-sm text-destructive">{error}</p>}
+        {error && <p role="alert" tabIndex={-1} ref={focusNewError} className="text-sm text-destructive">{error}</p>}
         <Button className="h-11 w-full" type="submit" disabled={busy || !input.success}>
           {busy ? "Please wait…" : action}
         </Button>

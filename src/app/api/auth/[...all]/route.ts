@@ -76,7 +76,9 @@ export async function POST(request: Request): Promise<Response> {
       if (path === signUpPath && response.status === 400 && (await response.json()).code === "FAILED_TO_CREATE_SESSION") {
         return authError(503, "UNAVAILABLE", "Authentication is temporarily unavailable.");
       }
-      return authError(response.status, "AUTH_FAILED", "The account request could not be completed.");
+      return authError(response.status, "AUTH_FAILED", path === signUpPath
+        ? "We couldn’t create this account. If you’ve signed up before, log in."
+        : "The account request could not be completed.");
     }
 
     const outgoing = new Headers();
