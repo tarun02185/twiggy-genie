@@ -547,26 +547,33 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (anchor || list.items.length === 1) return similarTo(anchor ?? list.items[0]);
       return end("Similar to which one? For example, \"options like the second one\".");
     }
-    // Without a named dish, "milder" means milder than every leading suggestion (and "spicier" hotter than all of them).
+    // Without a named dish, "milder" means milder than every leading suggestion (and "spicier" hotter than all of
+    // them). When that is impossible (one is already spice 0, or 5), it means milder than the hottest (or hotter than
+    // the mildest) of them, and the reply names the level used.
     const lead = anchor ? [anchor] : list.items.slice(0, 3);
     const spices = lead.map((item) => item.spice);
-    const range = Math.min(...spices) === Math.max(...spices) ? "spice " + spices[0] + "/5" : "spice " + Math.min(...spices) + "–" + Math.max(...spices) + "/5";
+    const mildest = Math.min(...spices);
+    const hottest = Math.max(...spices);
     const word = changeWord(change);
+    const level = change.kind === "less_spicy" ? (mildest > 0 ? mildest : hottest) : change.kind === "spicier" ? (hottest < 5 ? hottest : mildest) : 0;
+    if ((change.kind === "less_spicy" && level === 0) || (change.kind === "spicier" && level === 5)) {
+      const what = anchor ? anchor.name + " is" : "The top suggestions are";
+      return end(what + " already spice " + level + "/5, the " + (level === 0 ? "mildest" : "hottest") + " there is. Would you like something different instead?");
+    }
+    const range = "spice " + level + "/5";
     const prefer: Preferences = { ...list.request.prefer };
     const extra: Filters = { ...list.request.extra };
     let reference: string;
     if (change.kind === "less_spicy") {
-      const level = Math.min(...spices);
       delete prefer.min_spice;
       prefer.max_spice = Math.max(0, level - 1);
       state.soft = { ...state.soft, spice: "mild" };
-      reference = anchor ? anchor.name + " (" + range + ")" : "the top suggestions (" + range + ")";
+      reference = anchor ? anchor.name + " (" + range + ")" : range + " (the top suggestions)";
     } else if (change.kind === "spicier") {
-      const level = Math.max(...spices);
       delete prefer.max_spice;
       prefer.min_spice = Math.min(5, level + 1);
       state.soft = { ...state.soft, spice: "hot" };
-      reference = anchor ? anchor.name + " (" + range + ")" : "the top suggestions (" + range + ")";
+      reference = anchor ? anchor.name + " (" + range + ")" : range + " (the top suggestions)";
     } else {
       const price = Math.min(...lead.map((item) => item.price));
       extra.max_price = Math.max(0, price - 1);
@@ -1126,7 +1133,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const scope = summary();
     const shown = shownOffers.length;
     const total = matchingCount ?? shown;
-    const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, "option");
+    const noun = group === "restaurant" ? "restaurant" : "option";
+    const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, noun);
     if (prefer && taste && !exact) {
       const best = shownOffers[0].best.spice_level;
       return end("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.");
@@ -1134,7 +1142,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (prefer && taste && exact < shown) {
       return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.");
     }
-    return end("Here " + (shown === 1 && total === 1 ? "is one option" : "are " + count) + (taste ? " " + taste + " options" : "") + (query ? " for " + query : "") + (scope ? " that fit " + scope : "") + ".");
+    return end("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
+      + (query ? (group === "restaurant" ? " serving " : " for ") + query : "") + (scope ? " that fit " + scope : "") + ".");
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);

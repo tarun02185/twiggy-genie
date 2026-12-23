@@ -117,6 +117,20 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     expect(selected.length).toBeGreaterThan(0);
     expect(selected).not.toContain("Review order");
     expect(selected).not.toContain("Chat text may be sent");
+    // A drag that ends on a dish card keeps its selection and still excludes the cart and composer.
+    const card = (await page.getByRole("article").first().boundingBox())!;
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await page.getByRole("article").first().scrollIntoViewIfNeeded();
+    const start = (await page.getByText(/^Here are |^Okay|^Done — /).first().boundingBox())!;
+    await page.mouse.move(start.x + 2, start.y + start.height / 2);
+    await page.mouse.down();
+    const end = (await page.getByRole("article").first().boundingBox()) ?? card;
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 8 });
+    await page.mouse.up();
+    const toCard = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+    expect(toCard.length).toBeGreaterThan(0);
+    expect(toCard).not.toContain("Review order");
+    expect(toCard).not.toContain("Chat text may be sent");
 
     // An ambiguous allergy set aside with Cancel stays visible as a caution, not forgotten.
     await send("I'm allergic to nuts");

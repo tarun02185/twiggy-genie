@@ -201,7 +201,7 @@ describe.skipIf(!testDatabaseUrl)("P07.5 final review regressions", { timeout: 9
     const milder = await owner.send("show me something less spicy");
     expect(milder.last.result?.list?.kind).toBe("recommendations");
     expect(milder.state.replace).toBeNull();
-    expect(milder.last.assistant_text).toContain("the top suggestions");
+    expect(milder.last.assistant_text).toMatch(/milder options than spice \d\/5 \(the top suggestions\)|already spice 0\/5, the mildest/);
 
     // An explicitly named cart dish wins over the list.
     const cheaper = await owner.send(`something cheaper than the ${inCart.name}`);
@@ -237,5 +237,6 @@ describe.skipIf(!testDatabaseUrl)("P07.5 final review regressions", { timeout: 9
     const ids = places.last.result!.offers.map((offer) => offer.restaurant.restaurant_id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids.length).toBe(2);
+    expect(places.last.assistant_text).toMatch(/^Here are two restaurants serving dosa/);
   });
 });
