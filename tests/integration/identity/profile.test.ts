@@ -106,6 +106,27 @@ describe.skipIf(!testDatabaseUrl)("signed-in identity and profile in PostgreSQL"
       .toMatchObject({ city: "Mumbai", diet: "eggetarian", budget: 0, revision: 0 });
   });
 
+  it("keeps the original account and credentials when the same email is registered again", async () => {
+    const person = userDetails();
+    const first = await authentication(request("/api/auth/sign-up/email", "POST", person));
+    expect(first.status).toBe(200);
+    const { user: original } = await first.json();
+
+    const otherPassword = randomUUID();
+    const duplicate = await authentication(request("/api/auth/sign-up/email", "POST", {
+      ...person, name: "Second registration", password: otherPassword,
+    }));
+    expect(duplicate.headers.getSetCookie()).toEqual([]);
+    const invalid = await authentication(request("/api/auth/sign-in/email", "POST", {
+      email: person.email, password: otherPassword,
+    }));
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.getSetCookie()).toEqual([]);
+    const cookie = await signIn(person);
+    const session = await getAuthSession(request("/api/auth/get-session", "GET", undefined, cookie));
+    expect((await session.json()).user).toEqual(original);
+  });
+
   it("rejects foreign origins and forged roles and invalidates a logged-out cookie", async () => {
     const person = userDetails();
     expect((await authentication(request("/api/auth/sign-up/email", "POST", {
