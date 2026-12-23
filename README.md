@@ -74,7 +74,7 @@ P03 exposes `search_restaurants`, `get_menu`, and `view_cart` for discovery. The
 
 ## Deployment
 
-Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. The deployed shell should respond on the stable URL without an interstitial login page.
+Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. `vercel.json` pins functions to `sin1`, next to the Neon `aws-ap-southeast-1` database; keep the function and database regions together, since each MCP tool call makes several database round trips. The deployed shell should respond on the stable URL without an interstitial login page.
 
 ## Specifications
 
