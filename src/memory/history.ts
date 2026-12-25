@@ -29,9 +29,9 @@ type Row = {
  * The owner's most recent ten delivered orders, newest first (placement time, then
  * order ID). Orders are selected before their lines are joined, in one statement.
  */
-export async function loadDeliveredHistory(db: Database, ownerId: string): Promise<DeliveredOrder[]> {
+export async function loadDeliveredHistory(db: Database, ownerId: string, asOf?: string): Promise<DeliveredOrder[]> {
   const result = await db.execute<Row>(sql`
-    with clock as materialized (select clock_timestamp() as at),
+    with clock as materialized (select ${asOf === undefined ? sql`clock_timestamp()` : sql`${asOf}::timestamptz`} as at),
     recent as (
       select o.id, o.restaurant_id, o.placed_at, extract(epoch from (clock.at - o.placed_at))::float8 as age_seconds
       from orders o cross join clock

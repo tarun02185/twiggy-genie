@@ -73,6 +73,13 @@ describe("private reasons adapter (R21)", () => {
     }
   });
 
+  it("drops real taxonomy labels and meal fits that belong to another dish", () => {
+    for (const evidence of [{ kind: "base", label: "kadai paneer" }, { kind: "family", label: "paneer" }]) {
+      expect(readReasons(meta({ D2114: { code: "affinity", evidence } }), [dosa]).size).toBe(0);
+    }
+    expect(readReasons(meta({ D1815: { code: "meal", evidence: { meal: "breakfast" } } }), [kadai]).size).toBe(0);
+  });
+
   it("renders fixed text for every code and neutral facts otherwise", () => {
     const texts = {
       family: reasonText({ code: "affinity", evidence: { kind: "family", label: "paneer" } }, kadai),

@@ -129,10 +129,10 @@ function excluded(offer: Offer, exclude: readonly string[] | undefined) {
 }
 
 /** Stable text for the restrictions a saved batch was ranked under. */
-function basisOf(filters: Filters, request: ActiveList["request"]) {
+function basisOf(filters: Filters, request: ActiveList["request"], cartVersion: number) {
   const sort = (value: unknown): unknown => Array.isArray(value) ? value.map(sort)
     : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sort(item)])) : value;
-  return JSON.stringify(sort({ filters, extra: request.extra ?? null, prefer: request.prefer ?? null, query: request.query ?? null, exclude: request.exclude ?? null })).slice(0, 2_000);
+  return JSON.stringify(sort({ cartVersion, filters, extra: request.extra ?? null, prefer: request.prefer ?? null, query: request.query ?? null, exclude: request.exclude ?? null })).slice(0, 2_000);
 }
 
 function cautionWords(avoid: readonly string[]) {
@@ -417,7 +417,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return { offer, ...(reason && { reason: reason.slice(0, 140) }) };
     });
     showList("recommendations", visible, request, meta, false, labels);
-    state.list = { ...state.list!, hidden, basis: basisOf(reads(), request), ...(meta.welcome && { welcome: true }) };
+    state.list = { ...state.list!, hidden, basis: basisOf(reads(), request, state.cartVersion), ...(meta.welcome && { welcome: true }) };
     output.list = { ...output.list!, next_offset: hidden.length || meta.next_offset !== null ? state.list.items.length : null, ...(meta.welcome && { welcome: true }) };
   }
 
@@ -456,7 +456,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     const room = 60 - list.items.length;
     const shown = fresh.slice(0, Math.min(pageSize, room));
-    const rest = fresh.slice(shown.length, shown.length + batchSize).map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) }));
+    const rest = fresh.slice(shown.length, Math.min(room, shown.length + batchSize)).map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) }));
     const start = reveal(list, shown.map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) })), rest, ended ? null : offset);
     return end(say("Here are options " + start + " to " + (start + shown.length - 1) + ".", hi.more(start, start + shown.length - 1)));
   }
@@ -503,7 +503,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const cart = await liveCart();
       if (then) {
         const result = then.action === "swap"
-          ? await edit("swap", then.dishId, then.quantity, { replacement: then.replacement, revision })
+          ? await edit("swap", then.dishId, then.quantity, { replacement: then.replacement, revision, lessSpicy: then.lessSpicy })
           : await edit(then.action, then.dishId, then.quantity, { revision, extra: then.extra });
         if (result === "switch") return end(lead + ". " + then.name + " is from another restaurant, so adding it would replace your current cart. Replace it?");
         const done = then.action === "set" ? "you now have " + quantityOf(then.quantity, then.name)
@@ -665,7 +665,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
     }
     const replacing = state.replace?.dishId === source ? state.list?.request : undefined;
-    const result = await runEdit("swap", source, line.quantity, { action: "swap", dishId: source, quantity: line.quantity, replacement: replacement.id, name: replacement.name },
+    const result = await runEdit("swap", source, line.quantity, { action: "swap", dishId: source, quantity: line.quantity, replacement: replacement.id, name: replacement.name, lessSpicy: replacing?.lessSpicy },
       { replacement: replacement.id, lessSpicy: replacing?.lessSpicy });
     if (!(typeof result === "object" && "version" in result)) return result === "switch" ? end("Replace your current cart?") : result;
     return end(say("I've swapped " + line.name + " for " + replacement.name + " and kept the quantity at " + countWord(line.quantity) + "." + note + " " + totalLine(result),
@@ -1254,7 +1254,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const list = state.list;
       if (!list) return end(say("I don't have a list to continue yet. What would you like to see?", hi.noList));
       if (list.basis !== undefined && list.kind === "recommendations") {
-        if (list.basis !== basisOf(reads(), list.request)) {
+        if (list.basis !== basisOf(reads(), list.request, state.cartVersion)) {
           // Restrictions changed since this batch was ranked: never reveal stale choices; present a clearly new list.
           const found = await call("search_restaurants", { filters: listFilters(list), prefer: list.request.prefer, limit: batchSize, group: list.request.group ?? "dish" });
           const offers = found.matches.filter((offer) => !excluded(offer, list.request.exclude));
@@ -1262,6 +1262,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           showBatch(offers, list.request, { next_offset: found.next_offset, matching: list.request.exclude?.length ? undefined : found.matching, title: list.title });
           return end(say("Your restrictions changed since that list, so here is a fresh one that fits " + (summary() || "your profile") + ".", "Us list ke baad aapki restrictions badli hain, isliye yeh nayi list hai jo " + (summary() || "aapki profile") + " mein fit hoti hai."));
         }
+        if (list.items.length >= 60) return await continueBatch(list);
         if (list.hidden?.length) {
           const room = 60 - list.items.length;
           const next = list.hidden.slice(0, Math.min(pageSize, room));
@@ -1284,7 +1285,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const previous = state.previousList;
       if (!previous) return end(say("There isn't an earlier list in this conversation. What would you like to see?", "Is chat mein pehle ki koi list nahi hai. Kya dekhna chahenge?"));
       const restored = previous.items.map((item) => claim.shown.get(item.id));
-      if (personal && previous.basis !== undefined && previous.basis === basisOf(reads(), previous.request) && restored.every(Boolean)) {
+      if (personal && previous.basis !== undefined && previous.basis === basisOf(reads(), previous.request, state.cartVersion) && restored.every(Boolean)) {
         // Same numbers, same order, no new ranking. Every action is still validated again by the server.
         const current = state.list;
         state.list = previous;
@@ -1293,7 +1294,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         state.topic = "list";
         output.offers = (restored as Offer[]).slice(0, 25);
         output.list = { kind: previous.kind, start: 1, title: previous.title, total: previous.total, matching: previous.matching,
-          next_offset: previous.hidden?.length || previous.next_offset !== null ? previous.items.length : null, ...(previous.welcome && { welcome: true }) };
+          next_offset: previous.items.length < 60 && (previous.hidden?.length || previous.next_offset !== null) ? previous.items.length : null, ...(previous.welcome && { welcome: true }) };
         showReasons(previous.items.slice(0, 25));
         return end(say("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".", "Yeh rahe pehle wale options phir se: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + "."));
       }

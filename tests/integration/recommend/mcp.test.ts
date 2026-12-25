@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { dishProfile, fitRank } from "../../../src/commerce/dish-map";
@@ -155,7 +156,16 @@ describe.skipIf(!testDatabaseUrl)("P07.6 recommendation ranking over MCP", { tim
     const coldIds = (await search(http.origin, await genieToken(cold), broad)).ids;
 
     const pending = await webOwner();
-    await deliver(pending.ownerId, ["D1815"], 149);
+    // HTTP scheduling may take more than a second. The precise 149/150
+    // transition is separately exercised with controlled time in order-events.test.ts.
+    const id = await deliver(pending.ownerId, ["D1815"], 120);
+    const db = getDatabase();
+    const [boundary] = (await db.execute<{ early: string; exact: string }>(sql`
+      select (placed_at + interval '149 seconds')::text as early,
+             (placed_at + interval '150 seconds')::text as exact from orders where id = ${id}
+    `)).rows;
+    expect(await history.loadDeliveredHistory(db, pending.ownerId, boundary.early)).toHaveLength(0);
+    expect(await history.loadDeliveredHistory(db, pending.ownerId, boundary.exact)).toHaveLength(1);
     const early = await search(http.origin, await genieToken(pending), broad);
     expect(early.ids).toEqual(coldIds);
     expect(Object.values(early.reasons ?? {}).some((reason) => historyCodes.has(reason.code))).toBe(false);

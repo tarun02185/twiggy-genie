@@ -62,7 +62,7 @@ export const activeList = z.strictObject({
 const extraLines = z.array(z.strictObject({ dishId: dishIdSchema, quantity: z.number().int().min(1).max(50) })).max(4);
 const followUp = z.strictObject({
   action: z.enum(["add", "set", "swap"]), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
-  replacement: dishIdSchema.optional(), name: z.string().max(160), extra: extraLines.optional(),
+  replacement: dishIdSchema.optional(), lessSpicy: z.boolean().optional(), name: z.string().max(160), extra: extraLines.optional(),
 });
 
 export const conversationState = z.strictObject({

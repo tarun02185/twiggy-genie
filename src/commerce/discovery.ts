@@ -100,9 +100,12 @@ async function findOffers(tx: Transaction, ownerId: string, filters: Filters, op
     }
     const why = active ? unavailableReason(profile, active, match.restaurant, dish) : { code: "FILTER_CONFLICT", reason: "Conflicts with your cart's restrictions" };
     if (why) { explainSkip(why.code, why.reason); continue; }
+    if (same && basket.lines.some(line => line.dishId === row.id && line.quantity + (source?.quantity ?? 1) > 50)) {
+      explainSkip("QUANTITY_LIMIT", "Would exceed 50 servings of this dish");
+      continue;
+    }
     if (same && (!current || current.issues.length
-      || current.cart.total + dish.price * (source?.quantity ?? 1) > (current.cart.limit_inr ?? Infinity)
-      || basket.lines.some((line) => line.dishId === row.id && line.quantity === 50))) {
+      || current.cart.total + dish.price * (source?.quantity ?? 1) > (current.cart.limit_inr ?? Infinity))) {
       explainSkip("BUDGET_EXCEEDED", current?.cart.limit_inr != null && !current.issues.length
         ? `Would take your cart over its ₹${current.cart.limit_inr} budget` : "Your current cart needs attention first");
       continue;

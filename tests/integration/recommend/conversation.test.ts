@@ -334,6 +334,21 @@ describe.skipIf(!testDatabaseUrl)("P07.6 personalized Genie conversations", { ti
     expect(all.slice(0, 25)).toEqual([...batch]);
   });
 
+  it("rechecks saved offers after a card edit and stops at 60", async ({ skip }) => {
+    if (!seeded) skip();
+    flags(true, true, at("13:00"));
+    const owner = await web();
+    const initial = await owner.send("Show me lunch ideas");
+    const dish_id = initial.state.choices[0];
+    expect((await owner.cart("add", { dish_id, expected_version: 0 })).ok).toBe(true);
+    const fresh = await owner.send("show more");
+    expect(fresh.last.result?.list?.start).toBe(1);
+    let page = fresh;
+    for (let i = 0; i < 10 && page.state.choices.length < 60; i++) page = await owner.send("show more");
+    expect(page.state.choices).toHaveLength(60);
+    expect((await owner.send("show more")).last.assistant_text).toContain("already has 60");
+  });
+
   it("invalidates hidden choices when restrictions change and never reveals stale ones (R15)", async ({ skip }) => {
     if (!seeded) skip();
     flags(true, true, at("13:00"));

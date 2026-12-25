@@ -1,4 +1,4 @@
-import { baseLabel, familyTags, isKnownBase } from "../commerce/dish-map";
+import { baseLabel, dishProfile } from "../commerce/dish-map";
 import { normalizedName } from "../commerce/policy";
 import type { Offer } from "../contracts/discovery";
 import { reasonSchema, reasonsKey, type Reason } from "../contracts/reasons";
@@ -21,10 +21,12 @@ export function readReasons(meta: unknown, offers: readonly Offer[]): Map<string
     const parsed = reasonSchema.safeParse(value);
     if (!offer || !parsed.success) continue;
     const reason = parsed.data;
+    const profile = dishProfile(offer.best.name);
+    if (reason.code === "meal" && profile.fit[reason.evidence.meal] !== "H") continue;
     if (reason.code === "affinity") {
       const { kind, label } = reason.evidence;
-      const supported = kind === "base" ? isKnownBase(label)
-        : kind === "family" ? familyTags.has(label)
+      const supported = kind === "base" ? profile.mapped && profile.base === label
+        : kind === "family" ? profile.mapped && profile.families.includes(label)
           : normalizedName(label) === normalizedName(offer.restaurant.cuisine);
       if (!supported) continue;
     }

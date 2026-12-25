@@ -99,6 +99,24 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     }
   });
 
+  it("revalidates milder card swaps and merged quantities against the locked menu", async () => {
+    const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+    const add = (index: number, quantity: number, expected_version: number) =>
+      owner.cart("add", { dish_id: fixtureIds[index], quantity, expected_version });
+    expect((await add(0, 49, 0)).ok).toBe(true);
+    expect((await add(3, 2, 1)).ok).toBe(true);
+    const choices = await owner.send("Find something less spicy");
+    expect(choices.state.list?.request.lessSpicy).toBe(true);
+    expect(choices.state.choices).not.toContain(fixtureIds[0]);
+    const swap = (index: number) => owner.cart("swap", { dish_id: fixtureIds[3], replacement_id: fixtureIds[index], expected_version: 2 });
+    expect((await swap(4)).error?.code).toBe("FILTER_CONFLICT");
+    expect((await swap(2)).ok).toBe(true);
+    const { ownerId } = await identity(owner.email);
+    const [line] = await getDatabase().select().from(cartItems).where(eq(cartItems.ownerId, ownerId))
+      .then(items => items.filter(item => item.dishId === fixtureIds[2]));
+    expect(line.predicates).toMatchObject({ max_spice: 2 });
+  });
+
   it("requires a choice for named alternatives unless the user delegates", async () => {
     const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
     const asked = await owner.send("Order two lingo curry");

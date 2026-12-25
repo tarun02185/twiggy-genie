@@ -257,7 +257,9 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     if (name === "swap_cart_item" && target) {
       const existing = candidate.get(targetId);
       let predicates = existing?.predicates ?? {};
-      if (plan?.lessSpicy) {
+      const milderList = state?.list?.kind === "replacements" && state.list.request.source === args.dish_id
+        && state.replace?.dishId === args.dish_id && state.list.request.lessSpicy;
+      if (plan?.lessSpicy || milderList) {
         const original = catalogue.rows.find((row) => row.id === args.dish_id);
         if (!original || target.spiceLevel >= original.spiceLevel) throw new CommerceError("FILTER_CONFLICT", "Choose a milder replacement.");
         predicates = mergeRestrictions(predicates, { max_spice: original.spiceLevel - 1 });
