@@ -164,7 +164,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   const say = (english: string, hindi: string) => state.locale === "hi-Latn" ? hindi : english;
   // Rendered, allowlisted explanations for offers returned in this turn. Raw metadata is never kept.
   const explained = new Map<string, string>();
+  const initialLimits = JSON.stringify([state.hard, state.caution]);
   const end = (assistant: string, actions?: ChatAction[]) => {
+    if (state.reviewId && !output.review_id && initialLimits !== JSON.stringify([state.hard, state.caution])) state.reviewId = null;
     if (actions?.length) output.actions = actions.slice(0, 4);
     const asksNuts = /peanuts, tree nuts, or both\?$/.test(assistant);
     // While an allergy is unresolved, every list carries a reminder of how it is being handled.
@@ -1023,7 +1025,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const review = await readReview(context, input.review_id);
       if (review.source !== "genie") throw new CommerceError("STAGE_INVALID", "Use the active order review.");
       await checkpoint("decide", input.review_id);
-      const stage = await decideReview(context, input.review_id, review.approved + 1, { nonce: input.stage_nonce, value: affirmative.test(text) ? "approve" : "deny" });
+      const stage = await decideReview(context, input.review_id, review.approved + 1, { nonce: input.stage_nonce, value: affirmative.test(text) ? "approve" : "deny" }, claim.turn.id);
       if (negative.test(text)) { state.reviewId = null; return end("Order declined. Your cart is still there if you want to change it."); }
       if (stage.approved < stage.required) { output.review_id = input.review_id; return end("Please check the total once more and confirm the second approval."); }
       const placed = await completeApprovedGenieReview(context, input.review_id, { traceId: claim.turn.id, signal, emit });
@@ -1152,7 +1154,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         if (state.replace) { const name = state.replace.name; state.replace = null; return end(say("Okay, I'll keep " + name + " in your cart.", "Theek hai, " + name + " cart mein hi rahega.")); }
         return end(say("Okay, I left your cart as it was.", "Theek hai, cart jaisa tha waisa hi hai."));
       }
-      if (active?.kind === "switch" && active.sessionId === sessionKey) {
+      if (active?.kind === "switch" && !active.dialog && active.sessionId === sessionKey) {
         const result = await edit("add", active.dishId, active.quantity, { replaceCart: true, extra: active.extra });
         if (result === "switch") return end(say("Replace all dishes in your current cart with the selected dish?", "Current cart ki saari dishes hata kar chuni hui dish daal doon?"));
         const added = [{ dishId: active.dishId, quantity: active.quantity }, ...(active.extra ?? [])].map((line) => quantityOf(line.quantity, nameOf(line.dishId, result)));

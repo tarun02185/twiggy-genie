@@ -97,6 +97,27 @@ test.describe("P07.8 live order tracking", () => {
     await db.delete(restaurants).where(eq(restaurants.id, shopId));
   }));
 
+  if (process.env.TWIGGY_REALTIME === "1") test("unaccelerated 150s lifecycle reconnects and stops", async ({ page, baseURL }) => {
+    test.setTimeout(215_000);
+    const email = await register(page, baseURL!);
+    const order = await placed(email, 0);
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/orders/${order}/`) || request.url().endsWith("/api/chat")) requests.push(request.url());
+    });
+    await page.goto(`/orders/${order}`);
+    for (const label of ["Placed", "Accepted", "Preparing", "Out for delivery", "Delivered"]) {
+      await expect(page.getByRole("status").filter({ hasText: new RegExp("^" + label + "$") })).toBeVisible({ timeout: 75_000 });
+      if (label === "Accepted") await expect(page.getByRole("button", { name: "Cancel order" })).toBeVisible();
+      if (label === "Preparing") await expect(page.getByRole("button", { name: "Cancel order" })).toHaveCount(0);
+    }
+    expect(requests.filter(url => url.includes("/events")).length).toBeGreaterThanOrEqual(3);
+    expect(requests.some(url => url.endsWith("/api/chat"))).toBe(false);
+    const count = requests.length;
+    await page.waitForTimeout(8_000);
+    expect(requests).toHaveLength(count);
+  });
+
   test("the order page follows the stream, pauses while hidden and stops at delivery", async ({ page, baseURL }) => {
     const email = await register(page, baseURL!);
     const order = await placed(email, 12);
@@ -158,5 +179,14 @@ test.describe("P07.8 live order tracking", () => {
     await page.reload();
     await expect(page.getByRole("region", { name: "Order receipt" })).toHaveCount(1);
     await expect(page.getByRole("region", { name: "Order receipt" }).getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
+    await page.getByRole("list", { name: "Menu dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
+    await page.getByRole("button", { name: "Review order", exact: true }).click();
+    await page.getByRole("region", { name: "Order review" }).getByRole("button", { name: "Approve ₹100", exact: true }).click();
+    await expect(receipt).toHaveCount(2);
+    await page.reload();
+    await expect(receipt).toHaveCount(2);
+    await expect(receipt.first().getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
+    await expect(receipt.last().getByRole("status").filter({ hasText: /^(Placed|Accepted)$/ })).toBeVisible();
+    expect(new Set(await receipt.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).size).toBe(2);
   });
 });

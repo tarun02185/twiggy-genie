@@ -173,7 +173,10 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
   const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
   const displayedStage = useRef<{ id: string; stage: number } | null>(null);
   const rememberStage = useCallback((stage: { id: string; stage: number } | null) => { displayedStage.current = stage; }, []);
-  const [lastOrderId, setLastOrderId] = useState(initial?.state.lastOrderId ?? null);
+  const [receiptIds, setReceiptIds] = useState<string[]>(() => initial?.receipt_ids ?? (initial?.state.lastOrderId ? [initial.state.lastOrderId] : []));
+  const rememberOrder = useCallback((id: string | null) => {
+    if (id) setReceiptIds(ids => ids.includes(id) ? ids : [...ids, id].slice(-20));
+  }, []);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
   // P07.9: the signed reference of a voice draft in the composer. It stays with the text through
   // edits and retries, and is dropped when the composer is cleared or the message is accepted.
@@ -223,13 +226,13 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         setDetail(loaded);
         if (loaded.turns.every(turn => turn.status !== "running")) {
           setReviewId(loaded.state.reviewId);
-          setLastOrderId(loaded.state.lastOrderId);
+          rememberOrder(loaded.state.lastOrderId);
           void refreshCart(roomId);
         }
       }).catch(() => {});
     }, 1_500);
     return () => window.clearTimeout(timer);
-  }, [busy, detail, refreshCart, roomId, running]);
+  }, [busy, detail, refreshCart, rememberOrder, roomId, running]);
 
   // Open an empty chat with welcome suggestions once; typed messages are never sent for the owner.
   const welcomed = useRef(false);
@@ -369,7 +372,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
             setReviewId(event.data.review_id);
             break;
           case "order":
-            setLastOrderId(event.data.order.order_id);
+            rememberOrder(event.data.order.order_id);
             setPlacedOrder(event.data.order);
             break;
           case "error":
@@ -390,10 +393,12 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
           if (loaded) {
             setDetail(loaded);
             setReviewId(loaded.state.reviewId);
-            setLastOrderId(loaded.state.lastOrderId);
+            if (loaded.receipt_ids) setReceiptIds(loaded.receipt_ids);
+            else rememberOrder(loaded.state.lastOrderId);
             const cart = loaded.turns.findLast((turn) => turn.result?.cart)?.result?.cart;
             if (cart) setLiveCart((previous) => !previous || previous.version <= cart.version ? cart : previous);
-            if (!done || loaded.turns.at(-1)?.result?.error || !cart || cart.version !== loaded.state.cartVersion) {
+            if (!done || loaded.turns.at(-1)?.result?.error || !cart || cart.version !== loaded.state.cartVersion
+              || JSON.stringify(detail?.state.hard) !== JSON.stringify(loaded.state.hard)) {
               await refreshCart(id);
             }
             setPending(null);
@@ -453,9 +458,10 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
       setCartNotice(command.action === "add" && line ? `Added ${label?.name ?? line.name}. Total ${rupees.format(result.data.total)}.`
         : command.action === "swap" && line ? `Swapped in ${line.name}, keeping ${line.quantity}. Total ${rupees.format(result.data.total)}.`
           : command.action === "remove" ? `Removed. Total ${rupees.format(result.data.total)}.` : `Updated. Total ${rupees.format(result.data.total)}.`);
-      if (command.action === "swap" && conversationId) {
+      setReviewId(null);
+      if (conversationId) {
         const loaded = await readDetail(conversationId);
-        if (loaded) setDetail(loaded);
+        if (loaded) { setDetail(loaded); setReviewId(loaded.state.reviewId); }
       }
     } catch {
       setCartNotice("The connection dropped. Checking your cart.");
@@ -468,6 +474,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
 
   function add(offer: Offer) {
     if (!liveCart) return;
+    const question = detail?.state.pending;
+    if (question?.kind === "clarify" && question.action === "add" && question.options.includes(offer.best.dish_id)) {
+      void send(undefined, { text: "Add " + offer.best.name, selection: { kind: "choice", ref: offer.best.dish_id } });
+      return;
+    }
     void changeCart({ action: "add", args: { dish_id: offer.best.dish_id, expected_version: liveCart.version } }, { name: offer.best.name, restaurant: offer.restaurant.name });
   }
   function swapTo(dishId: string) {
@@ -535,7 +546,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
               swapping={Boolean(replacing) && turn.id === latestListTurn && turn.result?.list?.replacing?.dish_id === replacing?.dishId} />
           ))}
           {reviewId && <ReviewCard key={reviewId + ":" + detail?.revision} id={reviewId} onStage={rememberStage} onClose={() => setReviewId(null)}
-            onPlaced={(id) => { setLastOrderId(id); void refreshCart(); }} />}
+            onPlaced={(id) => { rememberOrder(id); void refreshCart(); }} />}
           {!detail?.turns.length && !pending && (
             <section className="space-y-4">
               <h2 className="text-xl font-semibold">What would you like to eat?</h2>
@@ -545,7 +556,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
             </section>
           )}
         </div>
-        {lastOrderId && <div className="mt-6"><LiveReceipt key={lastOrderId} id={lastOrderId} placed={placedOrder} live={liveTracking} /></div>}
+        {receiptIds.map(id => <div key={id} className="mt-6"><LiveReceipt id={id} placed={placedOrder} live={liveTracking} /></div>)}
         {replacing && (
           <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary bg-secondary p-3 text-sm">
             <span>Replacing <strong>{replacing.quantity} × {replacing.name}</strong>. Pick a replacement above, or keep it.</span>

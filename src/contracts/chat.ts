@@ -75,7 +75,7 @@ export const conversationState = z.strictObject({
   choices: z.array(dishIdSchema).max(60),
   focus: dishIdSchema.nullable(),
   pending: z.discriminatedUnion("kind", [z.strictObject({
-    kind: z.literal("switch"), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
+    kind: z.literal("switch"), dialog: z.literal(true).optional(), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
     version: z.number().int().nonnegative(), sessionId: z.string(), expiresAt: z.number().int(), extra: extraLines.optional(),
   }), z.strictObject({
     kind: z.literal("clarify"), action: z.enum(["add", "set", "increment", "remove"]), options: z.array(dishIdSchema).max(60), reviewAfterChoice: z.literal(true).optional(),
@@ -174,6 +174,7 @@ export type ConversationDetail = {
   revision: number;
   state: ConversationState;
   turns: PublicTurn[];
+  receipt_ids?: string[];
   next_cursor: string | null;
 };
 

@@ -129,6 +129,15 @@ export function capOwner(before: Filters, incoming: Filters, after: Filters, pre
   return !capped(before) || previous === room ? room : null;
 }
 
+// Call with the owner-scoped conversation row locked. claimTurn takes the
+// same lock before inserting a worker. A card cannot overwrite its state.
+export async function checkActiveTurn(tx: Transaction, ownerId: string, roomId: string, turnId?: string) {
+  const [running] = await tx.select({ id: turns.id }).from(turns).where(and(
+    eq(turns.ownerId, ownerId), eq(turns.conversationId, roomId), eq(turns.status, "running"),
+  ));
+  if (running && running.id !== turnId) throw new CommerceError("STALE_CART", "A message is still processing. Check the conversation before retrying.");
+}
+
 export async function mutateCart(db: Database, principal: McpPrincipal, mutation: CartMutation): Promise<Cart> {
   const { ownerId } = principal;
   const { name, args } = mutation;
@@ -164,6 +173,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     }
     const [worker] = args.request_id ? await tx.select().from(turns).where(and(eq(turns.ownerId, ownerId),
       eq(turns.id, args.request_id))).for("share") : [];
+    if (conversationId && !worker) await checkActiveTurn(tx, ownerId, conversationId);
     const plan = editPlan.safeParse(worker?.plan).data;
     if (worker && (worker.status !== "running" || !worker.leaseUntil || worker.leaseUntil.getTime() <= Date.now()
       || plan?.operation !== name || plan.expectedVersion !== args.expected_version || plan.profileRevision !== profile.revision
@@ -277,13 +287,13 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       const extra = mutation.args.additional_items?.map((item) => ({ dishId: item.dish_id, quantity: item.quantity }));
       if (!mutation.args.replace_cart) {
         if (roomScope && state && sessionId) await tx.update(conversations).set({
-          state: { ...state, pending: { kind: "switch", dishId: targetId, quantity: mutation.args.quantity,
+          state: { ...state, pending: { kind: "switch", dialog: worker ? undefined : true, dishId: targetId, quantity: mutation.args.quantity,
             version: basket.version, sessionId, expiresAt: now + 120_000, ...(extra && { extra }) } },
         }).where(roomScope);
         return new CommerceError("RESTAURANT_SWITCH", "Replace your current cart with this dish?", false, { version: basket.version });
       }
       if (args.expected_version === undefined || (principal.kind === "genie" && (
-        pending?.kind !== "switch" || pending.sessionId !== sessionId || pending.version !== basket.version
+        pending?.kind !== "switch" || Boolean(pending.dialog) !== !worker || pending.sessionId !== sessionId || pending.version !== basket.version
         || pending.dishId !== targetId || pending.quantity !== mutation.args.quantity || pending.expiresAt <= now
         || !isDeepStrictEqual(pending.extra ?? [], extra ?? [])
       ))) throw new CommerceError("RESTAURANT_SWITCH", "Review and approve the current cart replacement first.");

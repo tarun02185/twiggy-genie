@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { mergeRestrictions } from "../../commerce/policy";
 import type { Review } from "../../contracts/checkout";
 import { Button } from "../ui/button";
 
@@ -86,7 +87,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
       ))}</ul>
       <p className="flex justify-between gap-2 border-t border-border pt-2 font-bold"><span>Total</span><span>{total}</span></p>
       <p className="text-sm">{snapshot.destination.address}, {snapshot.destination.city} · {snapshot.cart.eta} min estimated</p>
-      <p className="text-sm text-muted-foreground">Diet {snapshot.hard.diet ?? snapshot.restrictions.diet}
+      <p className="text-sm text-muted-foreground">Diet {mergeRestrictions({ diet: snapshot.restrictions.diet }, { diet: snapshot.hard.diet }).diet}
         {([...snapshot.restrictions.allergens, ...(snapshot.hard.avoid ?? [])].length > 0)
           && ` · Avoid ${[...new Set([...snapshot.restrictions.allergens, ...(snapshot.hard.avoid ?? [])])].join(", ")}`}</p>
       {active && <p className="text-sm text-muted-foreground">Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</p>}
@@ -103,7 +104,9 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
         {onClose && <Button className="min-h-11" variant="outline" onClick={onClose}>Edit cart</Button>}
         {active && <>
           <Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void decide("deny")}>Decline</Button>
-          <Button className="min-h-11" disabled={busy} onClick={() => void decide("approve")}>
+          <Button key={approved} className="min-h-11" disabled={busy}
+            onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
+            onClick={(event) => { if (event.detail < 2) void decide("approve"); }}>
             {approved > 0 ? "Confirm again" : "Approve"} {total}
           </Button>
         </>}

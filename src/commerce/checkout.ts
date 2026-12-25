@@ -8,7 +8,7 @@ import { cartItems, carts, conversations, credentials, orderItems, orders, previ
 import { digestCredential, genieBinding, liveCredential, liveSession, type McpPrincipal } from "../server/credentials";
 import { sealConfirmation } from "../server/review-secret";
 import type { Transaction } from "./catalogue";
-import { capOwner, getBasket, inspectBasket } from "./cart";
+import { checkActiveTurn, capOwner, getBasket, inspectBasket } from "./cart";
 import { CommerceError } from "./error";
 import { mergeRestrictions } from "./policy";
 import { closedPreview, invalidatePreviews } from "./preview-state";
@@ -58,7 +58,7 @@ async function refreshPrices(tx: Transaction, ownerId: string, context: BasketCo
   await invalidatePreviews(tx, ownerId);
 }
 
-export async function previewOrder(db: Database, principal: McpPrincipal, input: PreviewInput) {
+export async function previewOrder(db: Database, principal: McpPrincipal, input: PreviewInput, turnId?: string) {
   const { ownerId } = principal;
   const reviewBinding = binding(principal);
   const result = await db.transaction(async (tx) => {
@@ -72,6 +72,7 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
     const roomId = principal.kind === "genie" ? principal.conversationId : null;
     const roomScope = roomId ? and(eq(conversations.ownerId, ownerId), eq(conversations.id, roomId)) : undefined;
     const [room] = roomScope ? await tx.select().from(conversations).where(roomScope).for("update") : [];
+    if (roomId) await checkActiveTurn(tx, ownerId, roomId, turnId);
     const state = room ? conversationState.parse(room.state) : null;
     if (state?.pending?.kind === "restriction") throw new CommerceError("CLARIFICATION_REQUIRED", state.pending.question);
     const incoming = mergeRestrictions(state?.hard ?? {}, input.filters);
@@ -120,7 +121,7 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
   return result;
 }
 
-async function currentPreview(tx: Transaction, context: BasketContext, preview: Preview, now: Date) {
+async function currentPreview(tx: Transaction, context: BasketContext, preview: Preview, now: Date, turnId?: string) {
   if (preview.status === "stale") return stale();
   if (preview.status === "expired") return new CommerceError("PREVIEW_EXPIRED", "This review expired. Review your cart again.");
   if (preview.status !== "open") return invalid();
@@ -132,7 +133,8 @@ async function currentPreview(tx: Transaction, context: BasketContext, preview: 
     if (preview.conversationId) {
       const [room] = await tx.select({ state: conversations.state }).from(conversations).where(and(
         eq(conversations.ownerId, preview.ownerId), eq(conversations.id, preview.conversationId),
-      ));
+      )).for("update");
+      if (turnId !== undefined) await checkActiveTurn(tx, preview.ownerId, preview.conversationId, turnId);
       const state = room && conversationState.parse(room.state);
       const caution = state?.caution;
       if (!state || state.pending?.kind === "restriction" || state.reviewId !== preview.id
@@ -256,7 +258,7 @@ export async function readReview(identity: ReviewIdentity, id: string): Promise<
 
 export async function decideReview(identity: ReviewIdentity, id: string, stage: number, decision?: {
   nonce: string; value: "approve" | "deny";
-}) {
+}, turnId = "") {
   const result = await identity.db.transaction(async (tx) => {
     const context = await getBasket(tx, identity.ownerId, true);
     if (!await liveSession(tx, identity.ownerId, identity.sessionId)) throw missing();
@@ -268,7 +270,7 @@ export async function decideReview(identity: ReviewIdentity, id: string, stage: 
       const token = await personalSource(tx, identity.ownerId, review.binding);
       if (!token || token.expiresAt <= now) return stale();
     }
-    const error = await currentPreview(tx, context, review, now);
+    const error = await currentPreview(tx, context, review, now, turnId);
     if (error) return error;
     if (review.approved >= review.required || stage !== review.approved + 1) {
       throw new CommerceError("STAGE_INVALID", "That approval stage is no longer active.");

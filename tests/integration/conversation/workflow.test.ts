@@ -82,6 +82,25 @@ describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
     expect(remove.state.hard).toEqual(swap.state.hard);
   });
 
+  it("serializes browser changes and previews against a running chat edit", async ({ skip }) => {
+    if (!seeded) skip();
+    const owner = await http.web({ city: "Bengaluru", diet: "veg", allergens: [] });
+    await owner.send("Show dosa options");
+    const added = await owner.send("Pick the first option");
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    delay = () => { waiting.resolve(); return release.promise; };
+    try {
+      const slow = owner.send("Set it to three");
+      await waiting.promise;
+      const expected_version = added.state.cartVersion;
+      expect((await owner.cart("remove", { dish_id: added.state.focus, expected_version })).error?.code).toBe("STALE_CART");
+      expect((await owner.cart("preview", { expected_version })).error?.code).toBe("STALE_CART");
+      release.resolve();
+      expect((await slow).last.result?.cart?.items[0].quantity).toBe(3);
+    } finally { release.resolve(); delay = undefined; }
+  });
+
   it("rejects a delayed edit after another tab commits against its base version", async ({ skip }) => {
     if (!seeded) skip();
     const owner = await http.owner();

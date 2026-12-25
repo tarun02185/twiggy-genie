@@ -120,6 +120,11 @@ describe.skipIf(!testDatabaseUrl)("P07.5 exploratory journeys across cities, die
     const keep = await owner.send("no");
     expect((await owner.cart("view")).data?.items.map((item) => item.dish_id)).toEqual([offers[0].best.dish_id]);
     expect(keep.state.pending).toBeNull();
+    const card = await owner.cart("add", { dish_id: offers[other].best.dish_id, expected_version: keep.state.cartVersion });
+    expect(card.error?.code).toBe("RESTAURANT_SWITCH");
+    // Closing the browser dialog cannot leave a question that a chat "yes" can approve.
+    await owner.send("yes");
+    expect((await owner.cart("view")).data?.items.map(item => item.dish_id)).toEqual([offers[0].best.dish_id]);
     await owner.send(`add option ${other + 1}`);
     const replaced = await owner.send("yes");
     expect(replaced.last.result?.cart?.items.map((item) => item.dish_id)).toEqual([offers[other].best.dish_id]);

@@ -230,7 +230,15 @@ export function getConversation(context: ChatContext, id: string, cursor?: strin
       turns: rows.slice(0, 20).reverse().map(publicTurn),
       next_cursor: rows.length > 20 ? rows[19].id : null,
     };
-    if (context.mode === "web") return detail;
+    if (context.mode === "web") {
+      if (!detail.state.lastOrderId || cursor) return detail;
+      // Includes button placements, which do not necessarily have a chat turn.
+      const receipts = await tx.select({ id: orders.id }).from(orders).innerJoin(previews,
+        and(eq(previews.id, orders.previewId), eq(previews.ownerId, orders.ownerId)))
+        .where(and(eq(orders.ownerId, context.ownerId), eq(previews.conversationId, id)))
+        .orderBy(desc(orders.placedAt), desc(orders.id)).limit(20);
+      return { ...detail, receipt_ids: receipts.map(order => order.id).reverse() };
+    }
 
     const evidenceRows = await tx.select({ usage: turns.usage, tools: turns.toolSummary }).from(turns).where(scope);
     const orderScope = eq(orders.ownerId, context.ownerId);

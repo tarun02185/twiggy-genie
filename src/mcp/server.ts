@@ -117,7 +117,7 @@ export function createDiscoveryServer(db: Database, principal: McpPrincipal, tra
   server.registerTool("preview_order", {
     description: "Prepare a short-lived review for the exact cart and delivery destination.",
     inputSchema: checkoutTools.preview_order.input, outputSchema: checkoutTools.preview_order.output, annotations: writes,
-  }, (args) => result("preview_order", traceId, () => standard(() => previewOrder(db, principal, args))));
+  }, (args) => result("preview_order", traceId, () => standard(() => previewOrder(db, principal, args, traceId))));
   server.registerTool("place_order", {
     description: "Place the reviewed simulated order after explicit approval. Personal clients must use the signed-in review page first.",
     inputSchema: checkoutTools.place_order.input, outputSchema: checkoutTools.place_order.output,

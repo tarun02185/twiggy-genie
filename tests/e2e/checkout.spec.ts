@@ -119,7 +119,12 @@ test.describe("checkout over Browser and independent MCP", () => {
     try {
       const [owner] = await db.select({ id: profiles.id }).from(profiles).innerJoin(user, eq(profiles.authUserId, user.id)).where(eq(user.email, email));
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(0);
-      await review.getByRole("button", { name: "Decline" }).click();
+      await page.getByRole("button", { name: `Decrease ${dish} quantity` }).click();
+    await expect(review).toHaveCount(0);
+    await page.getByRole("button", { name: `Increase ${dish} quantity` }).click();
+    await page.getByRole("button", { name: "Review order", exact: true }).click();
+    await expect(review.getByRole("button", { name: "Approve ₹200", exact: true })).toBeVisible();
+    await review.getByRole("button", { name: "Decline" }).click();
       await expect(review.getByText("Order declined.", { exact: false })).toBeVisible();
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(0);
       await page.getByRole("button", { name: "Review order", exact: true }).click();
