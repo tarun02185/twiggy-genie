@@ -95,6 +95,25 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     await expect(cart(page).getByText(`1 × ${twelfth}`)).toBeVisible();
   });
 
+  test("keeping the cart dismisses a restaurant switch even after a later yes", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await openGenie(page);
+    const cards = page.getByRole("region", { name: "Lunch ideas for you" }).getByRole("article");
+    await expect(cards).toHaveCount(3);
+    const original = await label(cards.first());
+    const other = await label(cards.nth(1));
+    await cards.first().getByRole("button", { name: "Add to cart" }).click();
+    await expect(cart(page).getByText(`1 × ${original}`)).toBeVisible();
+    await cards.nth(1).getByRole("button", { name: "Add to cart" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await dialog.getByRole("button", { name: "Keep existing cart" }).click();
+    await expect(dialog).toHaveCount(0);
+    await send(page, "yes");
+    await page.reload();
+    await expect(cart(page).getByText(`1 × ${original}`)).toBeVisible();
+    await expect(cart(page).getByText(`1 × ${other}`)).toHaveCount(0);
+  });
+
   test("reload and return never repeat the welcome", async ({ page, baseURL }) => {
     await register(page, baseURL!);
     await openGenie(page);

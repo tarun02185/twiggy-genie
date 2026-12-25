@@ -116,10 +116,13 @@ test.describe("checkout over Browser and independent MCP", () => {
     const email = await register(page, baseURL!);
     await openGenie(page);
     await page.getByLabel("Message Genie").fill("Show eggetarian dosa");
+    const completed = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(page.getByText("Show eggetarian dosa", { exact: true })).toBeVisible();
+    expect(await (await completed).text()).toContain("event: done");
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     const id = new URL(page.url()).pathname.split("/").at(-1);
+    const detail = await (await page.request.get(`/api/conversations/${id}`)).json();
+    expect(detail.state.hard.diet).toBe("eggetarian");
     const added = await page.request.post("/api/cart/action", { headers: { Origin: baseURL! }, data: {
       client_id: randomUUID(), conversation_id: id, action: "add", args: { dish_id: dishId, quantity: 21, expected_version: 0 },
     } });

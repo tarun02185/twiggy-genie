@@ -94,7 +94,7 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
     if (!live || terminal || !visible) return;
     const abort = new AbortController();
     const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-    void (async () => {
+    async function followOrder() {
       let failures = 0;
       while (!abort.signal.aborted) {
         let outcome: StreamOutcome;
@@ -131,8 +131,10 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
         if (++failures > MAX_FAILURES) return;
         await wait(Math.min(1_000 * 2 ** failures, 15_000));
       }
-    })();
-    return () => abort.abort();
+    }
+    // An immediately discarded mount must not open a second HTTP stream.
+    const start = window.setTimeout(() => void followOrder(), 0);
+    return () => { window.clearTimeout(start); abort.abort(); };
   }, [accept, initial.order_id, live, terminal, visible]);
 
   // The countdown follows the server clock; it can only disable the Cancel button.

@@ -13,14 +13,19 @@ export function LiveReceipt({ id, placed, live }: { id: string; placed: Order | 
   useEffect(() => {
     if (order) return;
     const abort = new AbortController();
-    sessionFetch(`/api/orders/${id}/action`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "track" }), signal: abort.signal,
-    }).then(async (response) => {
-      const result = await response.json() as { data?: Order };
-      if (!response.ok || !result.data) throw new Error("unavailable");
-      setOrder(result.data);
-    }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
-    return () => abort.abort();
+    const start = window.setTimeout(async () => {
+      try {
+        const response = await sessionFetch(`/api/orders/${id}/action`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "track" }), signal: abort.signal,
+        });
+        const result = await response.json() as { data?: Order };
+        if (!response.ok || !result.data) throw new Error("unavailable");
+        if (!abort.signal.aborted) setOrder(result.data);
+      } catch {
+        if (!abort.signal.aborted) setFailed(true);
+      }
+    }, 0);
+    return () => { window.clearTimeout(start); abort.abort(); };
   }, [id, order]);
 
   return (

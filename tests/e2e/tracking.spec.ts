@@ -154,7 +154,7 @@ test.describe("P07.8 live order tracking", () => {
     expect(await page.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual(["Placed", "Accepted", "Delivered"]);
   });
 
-  test("Genie shows one live receipt card and cancels through the confirmed path", async ({ page, baseURL }) => {
+  test("Genie keeps distinct receipts and stops live tracking on sign out", async ({ page, baseURL }) => {
     const email = await register(page, baseURL!);
     await openGenie(page);
     await page.getByRole("textbox", { name: "Message Genie" }).fill(`Show ${dish}`);
@@ -183,10 +183,29 @@ test.describe("P07.8 live order tracking", () => {
     await page.getByRole("button", { name: "Review order", exact: true }).click();
     await page.getByRole("region", { name: "Order review" }).getByRole("button", { name: "Approve ₹100", exact: true }).click();
     await expect(receipt).toHaveCount(2);
+    const streams: string[] = [];
+    const reads: string[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/events")) streams.push(request.url());
+      if (/\/api\/orders\/[^/]+\/action$/.test(request.url())) reads.push(request.url());
+    });
+    // The second receipt may still connect on the old document while reload starts.
+    page.once("framenavigated", () => { streams.length = 0; reads.length = 0; });
     await page.reload();
     await expect(receipt).toHaveCount(2);
     await expect(receipt.first().getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
     await expect(receipt.last().getByRole("status").filter({ hasText: /^(Placed|Accepted)$/ })).toBeVisible();
     expect(new Set(await receipt.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).size).toBe(2);
+    await expect(receipt.last().getByTestId("order-verified")).toContainText("live");
+    expect(reads).toHaveLength(2);
+    expect(new Set(reads).size).toBe(2);
+    await expect.poll(() => streams.length).toBe(1);
+    const activeStream = streams[0];
+    expect(activeStream.endsWith(`/api${await receipt.last().getByRole("link").getAttribute("href")}/events`)).toBe(true);
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(receipt).toHaveCount(0);
+    expect(streams).toHaveLength(1);
+    expect((await page.request.get(activeStream)).status()).toBe(401);
   });
 });
