@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { eq, inArray, sql } from "drizzle-orm";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mutateCart, viewCart } from "../../../src/commerce/cart";
@@ -256,43 +257,82 @@ describe.skipIf(!testDatabaseUrl)("P07.6 cross-channel personalization over MCP 
     expect(named[0]).toBe(true);
   });
 
-  it("follows each feature switch identically for Genie and personal tokens (R30)", async ({ skip }) => {
+  it("follows each feature switch identically for Genie and personal tokens, with no history SQL when memory is off (R30)", async ({ skip }) => {
     if (!seeded) skip();
-    for (const channel of ["genie", "personal"] as const) {
-      const me = await customer();
-      const bearer = async () => channel === "genie" ? genieToken(me) : (await personal(me)).token;
-      const evaluation = await http.owner("Bengaluru", "veg", ["peanut"]);
-      flags(false, false, at("10:30"));
-      const p075 = (await search(http.origin, evaluation.bearer, broad)).ids;
-      expect((await search(http.origin, await bearer(), broad)).ids).toEqual(p075);
-      flags(false, false, at("17:00"));
-      expect((await search(http.origin, await bearer(), broad)).ids).toEqual(p075);
-      historyReads.mockClear();
+    // Count the history statement itself at the PostgreSQL driver, not only the reader function.
+    let historySql = 0;
+    const query = pg.Client.prototype.query;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+      const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
+      if (/with clock as materialized/i.test(text)) historySql++;
+      return (query as (...input: unknown[]) => unknown).apply(this, args);
+    } as never;
+    const counted = async <T>(run: () => Promise<T>) => { const before = historySql; const value = await run(); return { value, reads: historySql - before }; };
+    try {
+      for (const channel of ["genie", "personal"] as const) {
+        const me = await customer();
+        const bearer = async () => channel === "genie" ? genieToken(me) : (await personal(me)).token;
+        const evaluation = await http.owner("Bengaluru", "veg", ["peanut"]);
+        const evalPrincipal = (await resolveDiscoveryPrincipal(getDatabase(), evaluation.bearer))!;
+        for (const seconds of [600, 1_200, 1_800]) await deliver(evalPrincipal.ownerId, ["D1815"], seconds);
+        const run = async () => counted(async () => (await search(http.origin, await bearer(), broad)).ids);
+        const evalRun = async () => counted(async () => (await search(http.origin, evaluation.bearer, broad)).ids);
 
-      flags(false, true, at("10:30"));
-      const morning = (await search(http.origin, await bearer(), broad)).ids;
-      flags(false, true, at("17:00"));
-      const evening = (await search(http.origin, await bearer(), broad)).ids;
-      expect(morning).not.toEqual(evening);
-      expect(historyReads).not.toHaveBeenCalled();
+        // Both off: P07.5 at any clock, no history statement.
+        flags(false, false, at("10:30"));
+        const p075 = (await evalRun()).value;
+        for (const clock of [at("10:30"), at("17:00")]) {
+          flags(false, false, clock);
+          const off = await run();
+          expect(off.value).toEqual(p075);
+          expect(off.reads).toBe(0);
+        }
 
-      for (const seconds of [600, 1_200, 1_800]) await deliver(me.ownerId, ["D1815"], seconds);
-      expect((await search(http.origin, await bearer(), broad)).ids).toEqual(evening);
+        // Time only: the clock reorders; never a history statement, with or without history.
+        flags(false, true, at("10:30"));
+        const morning = await run();
+        flags(false, true, at("17:00"));
+        const evening = await run();
+        expect(morning.value).not.toEqual(evening.value);
+        expect(morning.reads + evening.reads).toBe(0);
+        for (const seconds of [600, 1_200, 1_800]) await deliver(me.ownerId, ["D1815"], seconds);
+        const timeWithHistory = await run();
+        expect(timeWithHistory.value).toEqual(evening.value);
+        expect(timeWithHistory.reads).toBe(0);
 
-      flags(true, false, at("10:30"));
-      const remembered = (await search(http.origin, await bearer(), broad)).ids;
-      flags(true, false, at("17:00"));
-      expect((await search(http.origin, await bearer(), broad)).ids).toEqual(remembered);
-      expect(remembered).not.toEqual(p075);
-      expect(remembered[0]).toBe("D1815");
+        // Memory only: history reorders, one statement per search; the clock does not.
+        flags(true, false, at("10:30"));
+        const remembered = await run();
+        flags(true, false, at("17:00"));
+        const rememberedLater = await run();
+        expect(rememberedLater.value).toEqual(remembered.value);
+        expect(remembered.value).not.toEqual(p075);
+        expect(remembered.value[0]).toBe("D1815");
+        expect([remembered.reads, rememberedLater.reads]).toEqual([1, 1]);
 
-      flags(true, true, at("17:00"));
-      const both = (await search(http.origin, await bearer(), broad)).ids;
-      expect(both).not.toEqual(evening);
+        // Both on: history and clock together.
+        flags(true, true, at("17:00"));
+        const both = await run();
+        expect(both.value).not.toEqual(evening.value);
+        expect(both.reads).toBe(1);
 
-      flags(false, false, at("13:00"));
-      expect((await search(http.origin, await bearer(), broad)).ids).toEqual(p075);
-      await getDatabase().delete(orders).where(inArray(orders.ownerId, [me.ownerId]));
+        // Evaluation stays isolated in every combination, despite its own delivered orders.
+        for (const [memory, time] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+          flags(memory, time, at("17:00"));
+          const isolated = await evalRun();
+          expect(isolated.value).toEqual(p075);
+          expect(isolated.reads).toBe(0);
+        }
+
+        // Rollback: both off restores P07.5 even with history present.
+        flags(false, false, at("13:00"));
+        const rolledBack = await run();
+        expect(rolledBack.value).toEqual(p075);
+        expect(rolledBack.reads).toBe(0);
+        await getDatabase().delete(orders).where(inArray(orders.ownerId, [me.ownerId, evalPrincipal.ownerId]));
+      }
+    } finally {
+      pg.Client.prototype.query = query;
     }
   });
 });
