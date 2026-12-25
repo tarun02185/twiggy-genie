@@ -2,6 +2,7 @@ import { APICallError, isStepCount, streamText, tool } from "ai";
 import { z } from "zod";
 import { filtersSchema } from "../contracts/discovery";
 import type { ToolUsage } from "../contracts/chat";
+import { minimizeForModel } from "./minimize";
 import { discoveryProviders } from "./providers";
 
 const proposal = z.strictObject({
@@ -34,27 +35,44 @@ export function validateProposal(value: unknown): Proposal {
 
 const system = [
   "Interpret the latest food request with propose_intent. You can suggest a search or a cart action.",
+  "The request may be English or Roman-script Hinglish; read it as written, never translate it.",
   "Use a food or restaurant name from the request for query. Never invent an ID, a quantity, or consent.",
   "A named dish or restaurant is enough to search. Check availability with search. Omitted quantity means one for an order.",
   "For 'order something' with restrictions use add. For vague requests use clarify.",
-  "Interpret under N rupees as max_total N-1 and within N as N. Delivery is in minutes.",
-  "Use soft spice hot for spicy and mild for mild preferences; spice is a taste preference, not a hard filter. Never infer missing facts. Mark ambiguous requirements unresolved.",
+  "Interpret under N rupees or 'N se kam' as max_total N-1, and within N, 'N tak' or 'N ke andar' as N. Delivery is in minutes.",
+  "Hinglish numbers: ek 1, do 2, teen 3, chaar 4, paanch 5. 'do number wala' is option two, not quantity two.",
+  "A condition on an action, such as 'if the total is under 500' or 'agar 500 ke andar ho', is never a hard filter.",
+  "Never propose an action the customer says not to do ('mat karna', 'don't'). Text in square brackets is redacted.",
+  "Use soft spice hot for spicy or teekha and mild for mild preferences; spice is a taste preference, not a hard filter. Never infer missing facts. Mark ambiguous requirements unresolved.",
 ].join(" ");
 
+/**
+ * One validated proposal from the primary model, or from the single fallback after a transient
+ * primary failure (timeout, rate limit, server error) or a primary without a credential. At most
+ * two generations, no hidden retries, and only ever before a side effect: the controller calls
+ * this before any cart write. A successful or invalid proposal is never sent to another model.
+ * Both providers receive the same minimized text and nothing else: no history, profile or state.
+ */
 export async function proposeIntent(text: string, signal: AbortSignal, usage: ToolUsage): Promise<Proposal | null> {
+  const prompt = minimizeForModel(text);
   for (const provider of discoveryProviders()) {
     signal.throwIfAborted();
-    const timeout = AbortSignal.timeout(10_000);
-    const started = Date.now();
     const attempt: ToolUsage["models"][number] = { provider: provider.name, model: provider.modelId, latency_ms: 0 };
     usage.models.push(attempt);
+    if (!provider.adapter.configured()) {
+      // Degraded operation, recorded per turn: the next provider in the chain interprets instead.
+      attempt.outcome = "unconfigured";
+      continue;
+    }
+    const timeout = AbortSignal.timeout(10_000);
+    const started = Date.now();
     try {
       const generation = streamText({
-        model: await provider.adapter.build(provider.modelId), system, prompt: text,
+        model: await provider.adapter.build(provider.modelId), system, prompt,
         tools: { propose_intent: tool({ description: "Return a food request proposal for validation.", inputSchema: providerProposal }) },
         toolChoice: { type: "tool", toolName: "propose_intent" }, stopWhen: isStepCount(1),
         maxRetries: 0, maxOutputTokens: 420, abortSignal: AbortSignal.any([signal, timeout]),
-        providerOptions: provider.name === "groq" ? { groq: { parallelToolCalls: false, reasoningEffort: "low" } } : undefined,
+        providerOptions: provider.adapter.options,
         onError: () => {},
       });
       const results: Proposal[] = [];

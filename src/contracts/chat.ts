@@ -52,6 +52,9 @@ export const activeList = z.strictObject({
   // The restrictions the batch was ranked under; a change invalidates the hidden part.
   basis: z.string().max(2_000).optional(),
   welcome: z.boolean().optional(),
+  // Number of the first option revealed by the latest "show more", so "the first of the new
+  // ones" can point into it while plain ordinals keep the stable displayed numbering.
+  batchStart: z.number().int().min(1).max(60).optional(),
 });
 const extraLines = z.array(z.strictObject({ dishId: dishIdSchema, quantity: z.number().int().min(1).max(50) })).max(4);
 const followUp = z.strictObject({
@@ -133,12 +136,13 @@ export const chatResult = z.strictObject({
 
 export const toolUsage = z.strictObject({
   models: z.array(z.strictObject({
-    provider: z.enum(["groq", "fixture"]),
+    provider: z.enum(["google", "groq", "fixture"]),
     model: z.string(),
     input_tokens: z.number().int().nonnegative().optional(),
     output_tokens: z.number().int().nonnegative().optional(),
     latency_ms: z.number().int().nonnegative(),
-    outcome: z.enum(["ok", "invalid_proposal", "http_error", "timeout", "unavailable"]).optional(),
+    // "unconfigured": the provider has no server credential, so the next one in the chain was used.
+    outcome: z.enum(["ok", "invalid_proposal", "http_error", "timeout", "unavailable", "unconfigured"]).optional(),
     http_status: z.number().int().min(100).max(599).optional(),
   })),
 });
