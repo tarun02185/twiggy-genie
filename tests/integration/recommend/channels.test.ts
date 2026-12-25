@@ -98,6 +98,23 @@ describe.skipIf(!testDatabaseUrl)("P07.6 cross-channel personalization over MCP 
   beforeEach(async () => { historyReads.mockClear(); await resetSignupWindow(); });
   afterAll(async () => { await http?.close(); });
 
+  it("bounds welcome history to ranking and reorder reads for this owner only", async () => {
+    for (const memory of [false, true]) {
+      flags(memory, true);
+      const owner = await http.web(profile);
+      const { ownerId } = await identity(owner.email);
+      historyReads.mockClear();
+      const welcome = await owner.send("Suggestions for you", { selection: { kind: "welcome", ref: "start" } });
+      expect(welcome.last.status).toBe("complete");
+      const owners = historyReads.mock.calls.map(([, id]) => id);
+      if (memory) {
+        expect(owners.length).toBeGreaterThan(0);
+        expect(owners.length).toBeLessThanOrEqual(2);
+        expect(new Set(owners)).toEqual(new Set([ownerId]));
+      } else expect(owners).toEqual([]);
+    }
+  });
+
   it("gives one owner the same ranking through Genie and a personal token (R22)", async ({ skip }) => {
     if (!seeded) skip();
     flags(true, true, at("13:00"));

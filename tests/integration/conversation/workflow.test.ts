@@ -3,7 +3,6 @@ import { eq, sql } from "drizzle-orm";
 import { turns } from "../../../src/db/schema";
 import { getDatabase } from "../../../src/db/client";
 import { testDatabaseUrl } from "../database";
-import { readChatStream } from "../../../src/lib/chat-stream";
 import { scenarioServer } from "./http";
 
 describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
@@ -24,39 +23,6 @@ describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
     expect(reply.last.result).toMatchObject({ offers: [], cart: { items: [], total: 0 }, error: null });
     expect(reply.last.tool_summary.filter(event => event.phase === "start").map(event => event.name))
       .toEqual(["search_restaurants", "view_cart"]);
-  });
-
-  it("delivers an evaluation preview only to the initiating SSE stream", async ({ skip }) => {
-    if (!seeded) skip();
-    const owner = await http.owner();
-    await owner.send("Show dosa options");
-    const added = await owner.send("Pick the first option");
-    const body = { conversation_id: owner.id, client_id: crypto.randomUUID(), revision: added.revision, text: "checkout" };
-    const response = await http.post("/api/chat", body, owner.bearer);
-    const confirmations: string[] = [];
-    await readChatStream(response, event => {
-      if (event.name === "eval_review") {
-        expect(event.data.mode).toBe("eval");
-        expect(event.data.cart.items).toEqual(added.last.result?.cart?.items);
-        confirmations.push(event.data.confirmation_id);
-      }
-    });
-    expect(confirmations.length).toBe(1);
-    expect(JSON.stringify(await owner.read()).includes(confirmations[0])).toBe(false);
-    const replay = await (await http.post("/api/chat", body, owner.bearer)).text();
-    expect(replay.includes("eval_review")).toBe(false);
-    expect(replay.includes(confirmations[0])).toBe(false);
-    const client = await owner.client();
-    try {
-      const result = await client.call("place_order", { confirmation_id: confirmations[0] });
-      expect(result.data && "order" in result.data).toBe(true);
-    } finally { await client.close(); }
-    const web = await http.web({ city: "Bengaluru", diet: "veg", allergens: [] });
-    await web.send("Show dosa options");
-    await web.send("Pick the first option");
-    const reviewed = await web.send("checkout");
-    expect(reviewed.state.reviewId).toBeTruthy();
-    expect(/eval_review|confirmation_id/.test(reviewed.stream)).toBe(false);
   });
 
   it("reconciles a lost HTTP write response on reload and never resubmits the add", async ({ skip }) => {

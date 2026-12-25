@@ -12,7 +12,10 @@ describe.skipIf(!testDatabaseUrl)("P07.6 catalogue mapping (R10)", () => {
     const { pool, db } = createDatabase(testDatabaseUrl!);
     const rows = await db.select({ id: dishes.id, name: dishes.name, cuisine: restaurants.cuisine })
       .from(dishes).innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId)).finally(() => pool.end());
-    if (rows.length === 0) skip();
+    if (rows.length === 0) {
+      console.warn("Empty test catalogue. Seed-dependent cart, conversation and recommendation checks are skipped. Run the seeded local suites for catalogue acceptance.");
+      skip("The private challenge catalogue is absent.");
+    }
     expect(rows).toHaveLength(3_000);
     const used = new Map<string, number>();
     for (const row of rows) {

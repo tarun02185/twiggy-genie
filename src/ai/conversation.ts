@@ -1006,6 +1006,16 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Typed text sets the thread language; buttons carry English labels and never change it.
     if (!hinglish) state.locale = "en";
     else if (!selection) state.locale = detectLocale(text, state.locale);
+    if (selection?.kind === "choice") {
+      // Only a displayed option in the current question can authorize this edit.
+      // The card label is presentation text, never a fallback command or approval.
+      if (active?.kind !== "clarify" || active.action !== "add" || !active.options.includes(selection.ref)
+        || !visibleItems().some(item => item.id === selection.ref) || input.review_id || input.stage_nonce) {
+        return end(say("That choice isn't active. Which current option would you like?",
+          "Woh choice ab active nahi hai. Abhi ka kaunsa option chahiye?"));
+      }
+      text = selection.ref;
+    }
     // A Hinglish "no" declines like "no". Casual agreement ("haan", "theek hai") never approves anything.
     const hiDecline = hinglish && !selection && /^(?:nahi|nahin|nhi|na|mat karo|rehne do|rehne dijiye|nahi chahiye)[.!]?$/i.test(text.trim());
     const hiAssent = hinglish && !selection && /^(?:haan|haa|han|ji|ji haan|haan ji|theek hai|thik hai|chalega|haan kar do)[.!]?$/i.test(text.trim());
@@ -1068,7 +1078,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
 
     // Button actions carry a display label; only the structured selection is interpreted.
-    const fromButton = selection?.kind === "action" || selection?.kind === "replace" || selection?.kind === "more";
+    const fromButton = selection?.kind === "action" || selection?.kind === "replace" || selection?.kind === "more" || selection?.kind === "choice";
 
     // P07.7: conditional edits (both languages) and Hinglish whole-message commands are read first,
     // so "do kar do agar 500 ke andar hai" is never stored as a ₹500 budget and a negated number is

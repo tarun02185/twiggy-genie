@@ -3,11 +3,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as workflow from "../../../src/ai/discovery-workflow";
 import { dishProfile } from "../../../src/commerce/dish-map";
 import { getDatabase } from "../../../src/db/client";
-import { cartItems, carts, dishes, restaurants } from "../../../src/db/schema";
+import { cartItems, carts, dishes, orders, restaurants } from "../../../src/db/schema";
+import { readChatStream } from "../../../src/lib/chat-stream";
 import { testDatabaseUrl } from "../database";
-import { resetSignupWindow } from "../recommend/support";
+import { deliver, identity, resetSignupWindow } from "../recommend/support";
 import { decideReview } from "../../../src/commerce/checkout";
-import { identity } from "../recommend/support";
 import { scenarioServer } from "./http";
 
 vi.mock("../../../src/ai/discovery-workflow", async (original) => {
@@ -39,7 +39,7 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
       lat: 13.05, lng: 80.25, rating: 4.95, isOpen: true, openHours: "", priceBand: 1 }).onConflictDoNothing();
     await db.insert(dishes).values(fixtureIds.map((id, index) => ({
       id, restaurantId: shopId, name: `Lingo Curry ${String.fromCharCode(65 + index)}`, vegType: "veg" as const, jainFriendly: false,
-      spiceLevel: index % 5, allergens: [], pricePaise: (110 + index * 3) * 100, prepMinutes: 10, rating: 4.95 - index * 0.01,
+      spiceLevel: index % 5, allergens: index === 24 ? ["peanut" as const] : [], pricePaise: (110 + index * 3) * 100, prepMinutes: 10, rating: 4.95 - index * 0.01,
     }))).onConflictDoNothing();
   });
   beforeEach(async () => {
@@ -57,16 +57,86 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     const db = getDatabase();
     await db.delete(cartItems).where(eq(cartItems.restaurantId, shopId));
     await db.delete(carts).where(eq(carts.restaurantId, shopId));
+    await db.delete(orders).where(eq(orders.restaurantId, shopId));
     await db.delete(dishes).where(inArray(dishes.id, fixtureIds));
     await db.delete(restaurants).where(eq(restaurants.id, shopId));
     await resetSignupWindow();
     await http?.close();
   });
 
-  it("invalidates an earlier challenge if a newly mentioned allergy remains unresolved", async ({ skip }) => {
-    if (!seeded) skip();
-    const owner = await http.web({ city: "Mumbai", diet: "jain", allergens: ["gluten"] });
-    expect((await owner.cart("add", { expected_version: 0, dish_id: "D1532", quantity: 1 })).data?.items).toHaveLength(1);
+  it("delivers an evaluation preview only to the initiating SSE stream", async () => {
+    const owner = await http.owner("Chennai");
+    await owner.send("Show lingo curry");
+    const added = await owner.send("Pick the first option");
+    expect(added.last.result?.cart?.restaurant_id).toBe(shopId);
+    const body = { conversation_id: owner.id, client_id: crypto.randomUUID(), revision: added.revision, text: "checkout" };
+    const response = await http.post("/api/chat", body, owner.bearer);
+    const confirmations: string[] = [];
+    await readChatStream(response, event => {
+      if (event.name === "eval_review") {
+        expect(event.data.mode).toBe("eval");
+        expect(event.data.cart.items).toEqual(added.last.result?.cart?.items);
+        confirmations.push(event.data.confirmation_id);
+      }
+    });
+    expect(confirmations.length).toBe(1);
+    expect(JSON.stringify(await owner.read()).includes(confirmations[0])).toBe(false);
+    const replay = await (await http.post("/api/chat", body, owner.bearer)).text();
+    expect(replay.includes("eval_review")).toBe(false);
+    expect(replay.includes(confirmations[0])).toBe(false);
+    const client = await owner.client();
+    try {
+      const result = await client.call("place_order", { confirmation_id: confirmations[0] });
+      expect(result.data && "order" in result.data).toBe(true);
+    } finally { await client.close(); }
+    const web = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+    await web.send("Show lingo curry");
+    await web.send("Pick the first option");
+    const reviewed = await web.send("checkout");
+    expect(reviewed.state.reviewId).toBeTruthy();
+    expect(/eval_review|confirmation_id/.test(reviewed.stream)).toBe(false);
+  });
+
+  it("rechecks a delivered favourite against current restrictions without a private catalogue", async () => {
+    vi.stubEnv("ENABLE_MEMORY", "1");
+    for (const restricted of [false, true]) {
+      const owner = await http.web({ city: "Chennai", diet: "veg", allergens: restricted ? ["peanut"] : [] });
+      const { ownerId } = await identity(owner.email);
+      await deliver(ownerId, [fixtureIds[24]], 600);
+      const welcome = await owner.send("Suggestions for you", { selection: { kind: "welcome", ref: "start" } });
+      expect(welcome.last.status).toBe("complete");
+      expect(welcome.state.choices.length).toBeGreaterThan(0);
+      if (restricted) expect(welcome.state.choices).not.toContain(fixtureIds[24]);
+      else expect(welcome.state.choices[0]).toBe(fixtureIds[24]);
+      expect(starts(welcome.last).filter(name => writes.has(name))).toEqual([]);
+      expect(modelCalls).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects over-budget multi-adds atomically and replays a valid edit once", async () => {
+    const owner = await http.owner("Chennai");
+    const client = await owner.client();
+    try {
+      const edit = { expected_version: 0, dish_id: fixtureIds[0], quantity: 1,
+        additional_items: [{ dish_id: fixtureIds[1], quantity: 1 }] };
+      const blocked = await client.call("add_to_cart", { ...edit, filters: { max_total: 200 } });
+      expect(blocked.error?.code).toBe("BUDGET_EXCEEDED");
+      expect((await client.call("view_cart", {})).data).toMatchObject({ version: 0, items: [] });
+      const valid = { ...edit, request_id: crypto.randomUUID() };
+      const first = await client.call("add_to_cart", valid);
+      expect(first.data).toMatchObject({ version: 1, total: 223 });
+      expect((await client.call("add_to_cart", valid)).data).toEqual(first.data);
+      expect((await client.call("view_cart", {})).data?.items).toHaveLength(2);
+    } finally { await client.close(); }
+  });
+
+  it.for([
+    { city: "Chennai", diet: "veg", dish_id: fixtureIds[24] },
+    { city: "Mumbai", diet: "jain", dish_id: "D1532" },
+  ])("invalidates an earlier challenge for an unresolved allergy in $city", async ({ city, diet, dish_id }, { skip }) => {
+    if (city === "Mumbai" && !seeded) skip();
+    const owner = await http.web({ city, diet, allergens: ["gluten"] });
+    expect((await owner.cart("add", { expected_version: 0, dish_id, quantity: 1 })).data?.items).toHaveLength(1);
     const id = (await owner.send("checkout")).state.reviewId!;
     const actor = { ...await identity(owner.email), db: getDatabase() };
     const challenge = await decideReview(actor, id, 1);
@@ -115,6 +185,26 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     const [line] = await getDatabase().select().from(cartItems).where(eq(cartItems.ownerId, ownerId))
       .then(items => items.filter(item => item.dishId === fixtureIds[2]));
     expect(line.predicates).toMatchObject({ max_spice: 2 });
+  });
+
+  it("rejects a cancelled or unmatched choice even when the label is an add command", async () => {
+    const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+    const asked = await owner.send("Order two lingo curry");
+    const pick = asked.last.result!.offers[0].best;
+    const choose = (ref: string) => owner.send("Add " + pick.dish_id, { selection: { kind: "choice", ref } });
+    const mismatch = await choose("D9999");
+    expect(starts(mismatch.last).filter(name => writes.has(name))).toEqual([]);
+    expect(mismatch.state.pending).toMatchObject({ kind: "clarify", quantity: 2 });
+    await owner.send("Cancel");
+    const stale = await choose(pick.dish_id);
+    expect(starts(stale.last).filter(name => writes.has(name))).toEqual([]);
+    expect((await owner.cart("view")).data?.items).toHaveLength(0);
+    const fresh = await owner.send("Order two lingo curry");
+    const second = fresh.state.choices[1];
+    const valid = await choose(second);
+    expect(valid.last.result?.cart?.items).toMatchObject([{ dish_id: second, quantity: 2 }]);
+    expect(valid.state.reviewId).toBeTruthy();
+    expect(valid.last.result?.order).toBeUndefined();
   });
 
   it("requires a choice for named alternatives unless the user delegates", async () => {
