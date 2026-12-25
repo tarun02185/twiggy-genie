@@ -109,6 +109,10 @@ export async function POST(request: Request): Promise<Response> {
         emit("error", { code: "STALE_CONVERSATION", retryable: false });
         return;
       }
+      // Ephemeral, evaluation bearer only. Never included in ChatResult, replay or traces.
+      if (context.mode === "eval" && outcome.evalReview && !result.output.error) {
+        emit("eval_review", outcome.evalReview);
+      }
       sendResult(emit, result.output, result.assistant, result.revision);
     });
   } catch (error) {

@@ -164,6 +164,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   const say = (english: string, hindi: string) => state.locale === "hi-Latn" ? hindi : english;
   // Rendered, allowlisted explanations for offers returned in this turn. Raw metadata is never kept.
   const explained = new Map<string, string>();
+  let evalReview: NonNullable<ToolOutput<"preview_order">["data"]> | undefined;
   const initialLimits = JSON.stringify([state.hard, state.caution]);
   const end = (assistant: string, actions?: ChatAction[]) => {
     if (state.reviewId && !output.review_id && initialLimits !== JSON.stringify([state.hard, state.caution])) state.reviewId = null;
@@ -177,7 +178,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (asksNuts && state.locale === "hi-Latn") notes.push(hi.allergyHint);
     const hint = state.locale === "hi-Latn" ? safetyHint([assistant, ...notes].join(" ")) : null;
     if (hint) notes.push(hint);
-    return { result: output, assistant: [assistant, ...new Set(notes)].join(" "), usage, state };
+    return { result: output, assistant: [assistant, ...new Set(notes)].join(" "), usage, state, evalReview };
   };
   /** Filters for reads. An unresolved allergy is excluded from what is shown, but never stored as a restriction. */
   const reads = (): Filters => state.caution ? mergeRestrictions(state.hard, { avoid: state.caution.avoid }) : state.hard;
@@ -257,6 +258,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     await checkpoint("preview", state.reviewId);
     const review = await call("preview_order", { expected_version: state.cartVersion, filters: state.hard });
     acceptCart(review.cart);
+    if (context.mode === "eval" && review.mode === "eval") evalReview = review;
     if (context.mode === "web") state.reviewId = output.review_id = await genieReviewId(context, review.confirmation_id);
     const approvals = review.approvals_required === 2 ? " Because it is above ₹2,000, I'll ask you to confirm twice." : "";
     return end("Here is your order review for " + rupees(review.cart.total) + ". Nothing is placed until you approve it." + approvals);

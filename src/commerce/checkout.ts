@@ -249,6 +249,12 @@ export async function readReview(identity: ReviewIdentity, id: string): Promise<
   const now = Date.now();
   const status = preview.status !== "open" ? preview.status : preview.expiresAt.getTime() <= now ? "expired"
     : preview.mode === "personal" && (!personal || personal.expiresAt.getTime() <= now) ? "stale" : "open";
+  if (status === "expired" && preview.status === "open") {
+    await identity.db.update(previews).set({ ...closedPreview, status: "expired" }).where(and(
+      eq(previews.ownerId, identity.ownerId), eq(previews.id, id), eq(previews.status, "open"),
+      sql`${previews.expiresAt} <= clock_timestamp()`,
+    ));
+  }
   return {
     id, snapshot: reviewSnapshot.parse(preview.snapshot), source: preview.mode, label: personal?.label ?? null, status,
     approved: preview.approved, required: preview.required, expires_at: preview.expiresAt.toISOString(),

@@ -179,6 +179,7 @@ export type ConversationDetail = {
 };
 
 export type ChatEvents = {
+  eval_review: NonNullable<import("../mcp/client").ToolOutput<"preview_order">["data"]>;
   accepted: { turn_id: string; revision: number };
   tool: ToolTrace;
   text: { delta: string };
