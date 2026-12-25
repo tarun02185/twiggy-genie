@@ -78,7 +78,7 @@ export const conversationState = z.strictObject({
     kind: z.literal("switch"), dishId: dishIdSchema, quantity: z.number().int().min(1).max(50),
     version: z.number().int().nonnegative(), sessionId: z.string(), expiresAt: z.number().int(), extra: extraLines.optional(),
   }), z.strictObject({
-    kind: z.literal("clarify"), action: z.enum(["add", "set", "increment", "remove"]), options: z.array(dishIdSchema).max(3),
+    kind: z.literal("clarify"), action: z.enum(["add", "set", "increment", "remove"]), options: z.array(dishIdSchema).max(60), reviewAfterChoice: z.literal(true).optional(),
     quantity: z.number().int().min(1).max(50), version: z.number().int().nonnegative(), expiresAt: z.number().int(),
   }), z.strictObject({
     kind: z.literal("cancel"), orderId: z.uuid(), version: z.number().int().nonnegative(), expiresAt: z.number().int(),

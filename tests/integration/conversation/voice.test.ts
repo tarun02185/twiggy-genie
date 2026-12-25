@@ -79,9 +79,15 @@ describe.skipIf(!testDatabaseUrl)("P07.9 voice drafts, playback and checkout pro
     if (!seeded) skip();
     const me = await customer();
     const { data } = (await me.transcribe(clip("Do dosa mangwa do, moongfali nahi"))).body;
-    const first = await me.send(data!.text, { voice_draft: data!.draft });
+    const asked = await me.send(data!.text, { voice_draft: data!.draft });
+    expect(asked.state.hard.avoid).toContain("peanut");
+    expect(asked.state.pending).toMatchObject({ kind: "clarify", quantity: 2 });
+    expect(asked.last.assistant_text?.match(/\?/g)).toHaveLength(1);
+    expect((await me.cart("view")).data?.items).toEqual([]);
+    const choice = (await me.transcribe(clip("the second one"))).body.data!;
+    const first = await me.send(choice.text, { voice_draft: choice.draft });
     expect(first.state.hard.avoid).toContain("peanut");
-    // The order command picks the top eligible dish, writes quantity two, and opens the normal review.
+    expect(first.last.result?.cart?.items[0]?.dish_id).toBe(asked.state.choices[1]);
     const line = first.last.result?.cart?.items[0];
     expect(line?.quantity).toBe(2);
     const [dish] = (await getDatabase().execute<{ allergens: string[] }>(sql`select allergens from dishes where id = ${line!.dish_id}`)).rows;

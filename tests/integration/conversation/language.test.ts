@@ -99,6 +99,17 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     }
   });
 
+  it("requires a choice for named alternatives unless the user delegates", async () => {
+    const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+    const asked = await owner.send("Order two lingo curry");
+    expect(asked.state.pending).toMatchObject({ kind: "clarify", quantity: 2 });
+    expect((await owner.cart("view")).data?.items).toHaveLength(0);
+    const delegated = await owner.send("Order two lingo curry, you choose");
+    expect(delegated.last.result?.cart?.items).toMatchObject([{ quantity: 2 }]);
+    expect(delegated.state.reviewId).toBeTruthy();
+    expect(delegated.last.result?.order).toBeUndefined();
+  });
+
   it("runs a Hinglish journey through the same commerce checks, with exact numbers and no model calls", async ({ skip }) => {
     if (!seeded) skip();
     const owner = await http.web({ city: "Bengaluru", diet: "veg", allergens: [] });

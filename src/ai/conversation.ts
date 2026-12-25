@@ -1348,6 +1348,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     let preferenceOnly = false;
     // A reply to the open question ("pehla wala", "the second one", "Masala Dosa") answers that question
     // first, numbered in the order the question named its options. Anything else continues normally.
+    let reviewAfterChoice = false;
     const explicitAdd = command?.action === "add" && /\b(?:add|daal\w*|dalo|order|mangwa\w*|mangao|put)\b/i.test(text);
     if (active?.kind === "clarify" && (!command || command.action === active.action || (command.action === "add" && !explicitAdd))) {
       const pool = active.action === "add" ? visible.map(referable)
@@ -1356,6 +1357,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const found = resolveIn(selection?.ref ?? command?.ref ?? text, options);
       if (found.kind === "found" && found.ids.length === 1) {
         const quantity = command && command.action === active.action && command.action !== "add" ? command.quantity : active.quantity;
+        reviewAfterChoice = active.reviewAfterChoice === true;
         command = { action: active.action, ref: found.ids[0], quantity } as ReturnType<typeof editIntent>;
       }
     }
@@ -1436,6 +1438,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
               [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
           }
           if (!("version" in result)) return result;
+          if (reviewAfterChoice) return await preview();
           return end(say("I've added " + joinWords(names) + " from " + picks[0].restaurant + ". " + totalLine(result),
             hi.added(picks.map((pick) => hiQuantity(command!.quantity, pick.name)), picks[0].restaurant) + " " + hi.totalLine(result)));
         }
@@ -1564,8 +1567,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
 
     // "Masala dosa dikhao" / "do dosa mangwa do": a named food and nothing else, like an explicit English request.
-    const hiFood = hinglish && !selection && !requestedFood(text) ? hinglishFood(text) : null;
-    const food = hiFood ? { ...hiFood, dish: hiFood.query, restaurant: undefined } : requestedFood(text);
+    const requestText = text.replace(/[,;]\s*(?:you (?:choose|pick|decide)|pick (?:one|the best)(?: for me)?|aap chun lo|tum chun lo)[.!]?$/i, "");
+    const delegated = requestText !== text;
+    const englishFood = requestedFood(requestText);
+    const hiFood = hinglish && !selection && !englishFood ? hinglishFood(requestText) : null;
+    const food = hiFood ? { ...hiFood, dish: hiFood.query, restaurant: undefined } : englishFood;
     const exclude = exclusion.exclude.length ? exclusion.exclude : undefined;
     if (!exclude && /^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
       return end(say("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?", "Kya khane ka mann hai — koi dish, cuisine, ya jaise \"₹300 se kam mein teekha\"?"));
@@ -1575,7 +1581,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // The exclusion shortcut covers only "no dosa today, something new": any other content goes to the model.
     const onlyExclusion = Boolean(exclude) && exclusion.rest.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean).length <= 4;
     const local: Proposal | null = preferenceOnly || (onlyExclusion && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
-      : food && (hiFood || hasExplicitFoodIntent(text, food))
+      : food && (hiFood || hasExplicitFoodIntent(requestText, food))
         ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
         : null;
     // Only minimized text may leave the server. If nothing meaningful remains, ask instead of sending placeholders.
@@ -1744,6 +1750,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       "Yeh rahe kuch " + (query ? query + " " : "") + "options jo " + (summary() || "aapki profile") + " mein fit hote hain. Kaunsa chahiye, ya kya badlun?"));
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end(say("Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?"));
+      if (!delegated && food.dish && (eligible.length > 1 || result.next_offset !== null)) {
+        state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: food.quantity, reviewAfterChoice: true, ...expiry() };
+        return end(say("Which option should I add for " + quantityOf(food.quantity, food.dish) + "?",
+          food.quantity + " " + food.dish + " ke liye kaunsa option daalun?"));
+      }
       const pick = itemOf(eligible[0]);
       const added = await runEdit("add", pick.id, food.quantity, { action: "add", dishId: pick.id, quantity: food.quantity, name: pick.name });
       if (added === "switch") return end(pick.name + " is from " + pick.restaurant + ", a different restaurant. Replace your current cart with it?",
