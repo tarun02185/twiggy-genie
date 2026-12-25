@@ -15,6 +15,9 @@ export function requestedQuantity(text: string) {
 export const affirmative = /^(?:yes|yes please|confirm|approve|go ahead)[.!]?$/i;
 export const negative = /^(?:no|no thanks|decline|keep (?:it|my cart))[.!]?$/i;
 export function editIntent(text: string) {
+  // Never act on part of a conditional or negated instruction: those go to the condition
+  // parser or the model, then through the guards (P07.7).
+  if (/\b(?:if|unless|provided|as long as|agar)\b/i.test(text) || /\b(?:not|don'?t|do not|never)\b/i.test(text.replace(/[’]/g, "'"))) return null;
   const clean = text.trim().toLowerCase().replace(/[’]/g, "'").replace(/^(?:ok(?:ay)?,? |actually,? |hmm,? |yeah,? |great,? )+/, "").replace(/^(?:please |pls |plz |can you |could you )/, "")
     .replace(/(?: please| pls| plz)?[.!?]*$/, "").trim();
   const decrement = clean.match(new RegExp("^(?:(?:remove|take off|take out|drop|minus|reduce(?: it)? by|cut) (?:one|1|a single one)(?: (?:of )?(.+?))?|one (?:less|fewer)(?: (?:of )?(.+?))?)$"));
@@ -26,7 +29,8 @@ export function editIntent(text: string) {
     const amount = select[1].match(new RegExp("^" + numberPattern + " (?:of )?(.+)$"));
     return { action: "add" as const, quantity: amount ? count(amount[1]) : 1, ref: amount ? amount[2] : select[1], verb: "select" as const };
   }
-  if (/^(?:the |option |number |#)?(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)(?: one| option| dish)?$/.test(clean)) {
+  // "the 2nd one", "the latest one", "the first of the new ones" (a position inside the latest batch).
+  if (/^(?:the |option |number |#)?(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|latest|newest)(?: one| option| dish)?(?: (?:of|from|in|among) (?:the |these )?(?:new|newer|newest|latest|recent|next|last) ?(?:ones|options|batch|set|list|dishes|results|few)?)?$/.test(clean)) {
     return { action: "add" as const, quantity: 1, ref: clean, verb: "select" as const };
   }
   const relative = clean.match(new RegExp("^(?:add |give me |put in )?" + numberPattern + " (?:more|extra)(?: (?:of )?(.+))?$"));

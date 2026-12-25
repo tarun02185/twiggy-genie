@@ -1,4 +1,5 @@
 import { normalizedName } from "../commerce/policy";
+import { hindiCounts, hindiOrdinals } from "./hinglish";
 
 // Resolves what the customer is pointing at in the most recently displayed,
 // numbered list or in the cart. Pure functions: no model calls, no I/O.
@@ -38,6 +39,7 @@ const numberWords = new Set([...cardinals, "thirty", "forty", "fifty", "sixty", 
 function ordinalIndex(word: string): number | undefined {
   const exact = ordinals.indexOf(word);
   if (exact >= 0) return exact + 1;
+  if (hindiOrdinals[word]) return hindiOrdinals[word];
   const digits = /^(\d{1,2})(?:st|nd|rd|th)$/.exec(word);
   if (digits) return Number(digits[1]);
   if (word.length >= 5 && !numberWords.has(word)) {
@@ -50,7 +52,7 @@ function ordinalIndex(word: string): number | undefined {
 function countValue(word: string): number | undefined {
   if (/^\d{1,2}$/.test(word)) return Number(word);
   const index = cardinals.indexOf(word);
-  return index >= 0 ? index + 1 : undefined;
+  return index >= 0 ? index + 1 : hindiCounts[word];
 }
 
 /**
@@ -64,10 +66,17 @@ export function mentionedPositions(text: string): number[] {
   const positions: number[] = [];
   for (let index = 0; index < words.length; index++) {
     const word = words[index];
+    // "pehle" alone is also "earlier"; only "pehle wala" points at option one.
+    if (word === "pehle" && /^wal[aei]$/.test(words[index + 1] ?? "")) { positions.push(1); continue; }
     const ordinal = ordinalIndex(word);
     if (ordinal !== undefined) { positions.push(ordinal); continue; }
     if (/^(?:option|number|item|card|choice|dish)$/.test(word) && words[index + 1]) {
       const value = countValue(words[index + 1]);
+      if (value !== undefined) { positions.push(value); index++; continue; }
+    }
+    // Hinglish puts the number first: "do number wala" is option two, never two servings.
+    if (words[index + 1] === "number" && !/^(?:option|item|card|choice|dish)$/.test(words[index - 1] ?? "")) {
+      const value = countValue(word);
       if (value !== undefined) { positions.push(value); index++; }
     }
   }
@@ -82,12 +91,25 @@ export type Resolution =
 
 const fillers = /\b(?:the|a|an|that|this|those|these|one|ones|option|options|item|items|dish|dishes|please|pls|plz|of|from|to|my|cart|basket|for|me|i|want|like|would|choice|card|order|it)\b/g;
 
-/** Resolve a reference phrase against an ordered list the customer can see. */
-export function resolveIn(phrase: string, items: Referable[], context: { focus?: string | null } = {}): Resolution {
+// A position inside the latest revealed batch: "the first of the new ones", "naye wale mein se pehla".
+const batchWords = /\b(?:new|newer|newest|latest|recent|recently|just (?:added|shown|loaded)|(?:last|next) (?:batch|set|page|lot|few|ones)|naye|naya|nayi|abhi wal[aei])\b/;
+const lastWords = /\b(?:last|final|bottom|aakhri|akhri|aakhiri)\b/;
+const notLast = /\blast (?:order|time|week|night|batch|set|page|lot|few)\b/;
+
+/**
+ * Resolve a reference phrase against an ordered list the customer can see. Plain ordinals use
+ * the stable displayed numbering; a position qualified by the newest batch counts from
+ * `batchStart`, the first option of the latest "show more".
+ */
+export function resolveIn(phrase: string, items: Referable[], context: { focus?: string | null; batchStart?: number } = {}): Resolution {
   const text = phrase.toLowerCase().trim();
   if (!items.length) return { kind: "none" };
-  const positions = mentionedPositions(text);
-  if (/\b(?:last|final|bottom)\b/.test(text) && !/\b(?:last (?:order|time|week|night))\b/.test(text)) positions.push(items.length);
+  let positions = mentionedPositions(text);
+  const start = context.batchStart ?? 1;
+  if (positions.length && start > 1 && batchWords.test(text)) positions = positions.map((position) => start + position - 1);
+  if (lastWords.test(text) && !notLast.test(text)) positions.push(items.length);
+  // "the latest one" / "the newest one": the most recently shown option.
+  else if (!positions.length && /\b(?:latest|newest|most recent)\b/.test(text) && !/\b(?:ones|options|batch|dishes)\b/.test(text)) positions.push(items.length);
   if (positions.length) {
     const bad = positions.find((position) => position < 1 || position > items.length);
     if (bad !== undefined) return { kind: "out_of_range", position: bad, size: items.length };

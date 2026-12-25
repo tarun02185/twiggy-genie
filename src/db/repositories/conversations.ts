@@ -90,7 +90,8 @@ function currentState(context: ChatContext, state: unknown): ConversationState {
     const profileSame = saved.data.profileRevision === context.profileRevision;
     const keep = (list: ConversationState["list"]) => profileSame && list && list.kind !== "replacements" ? list : null;
     const list = keep(saved.data.list);
-    return { ...initialState(context), hard: saved.data.hard, soft: saved.data.soft, lastOrderId: saved.data.lastOrderId,
+    // The thread language belongs to the conversation, not to the cart, so it survives too.
+    return { ...initialState(context), hard: saved.data.hard, soft: saved.data.soft, lastOrderId: saved.data.lastOrderId, locale: saved.data.locale,
       budgetOrigin: saved.data.budgetOrigin, list, previousList: keep(saved.data.previousList),
       // An unresolved allergy is safety context, so it survives cart and profile changes.
       caution: saved.data.caution,

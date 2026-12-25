@@ -17,8 +17,11 @@ import { configuredMcpEndpoint } from "../mcp/endpoint";
 import { ChatError, type ChatContext } from "../server/chat-context";
 import { completeApprovedGenieReview } from "../server/reviews";
 import { issueDiscoveryCredential } from "../server/credentials";
-import { discoveryConstraints } from "./discovery-input";
+import { discoveryConstraints, spicyWords } from "./discovery-input";
 import { proposeIntent, type Proposal } from "./discovery-workflow";
+import { contradictsNegation, englishCondition, hasCondition, quantityNegation, type Condition } from "./guards";
+import { detectLocale, hi, hinglishCommand, hinglishEnabled, hinglishFood, hiQuantity } from "./hinglish";
+import { minimizeForModel, nothingToInterpret } from "./minimize";
 import {
   backIntent, budgetIntent, compareIntent, countWord, escapeIntent, foodTerms, foodWordsFromText, joinWords, moreIntent, pluralize, quantityOf,
   refinement, restrictionSummary, rupees, type BudgetIntent, type Refinement,
@@ -61,8 +64,13 @@ function menuPreference(prefer: SearchPreferences | undefined): Preferences | un
   return Object.keys(rest).length ? rest : undefined;
 }
 
-/** A meal the customer names explicitly. Never derived from the clock. */
+/** A meal the customer names explicitly, in English or Hinglish. Never derived from the clock. */
 export function namedMeal(text: string): Meal | undefined {
+  const lower = text.toLowerCase();
+  if (/\bshaam ka (?:nashta|naashta)\b|\bchai ke saath\b/.test(lower)) return "snack";
+  if (/\b(?:nashta|naashta)\b/.test(lower)) return "breakfast";
+  if (/\bdopahar ka khana\b/.test(lower)) return "lunch";
+  if (/\braat ka khana\b/.test(lower)) return "dinner";
   const match = /\b(breakfast|lunch|snacks?|tea[- ]?time|evening snack|dinner|supper)\b/i.exec(text)?.[1].toLowerCase();
   if (!match) return undefined;
   return match.startsWith("snack") || match.startsWith("tea") || match === "evening snack" ? "snack" : match === "supper" ? "dinner" : match as Meal;
@@ -72,7 +80,9 @@ export function namedMeal(text: string): Meal | undefined {
 export function mealOnly(text: string): boolean {
   if (!namedMeal(text)) return false;
   const rest = text.toLowerCase().replace(/['’]/g, "")
-    .replace(/\b(?:tea[- ]?time|evening)\s+snacks?\b|\b(?:breakfast|lunch|snacks?|dinner|supper)\b/g, " ")
+    .replace(/\b(?:tea[- ]?time|evening)\s+snacks?\b|\bshaam ka (?:nashta|naashta)\b|\bchai ke saath\b|\b(?:dopahar|raat) ka khana\b|\b(?:breakfast|lunch|snacks?|dinner|supper|nashta|naashta)\b/g, " ")
+    // Hinglish request words carry no dish: "Nashta dikhao", "kuch lunch ke liye batao".
+    .replace(/\b(?:dikhao|dikha|do|kuch|koi|ke|ka|ki|liye|mujhe|chahiye|batao|suggest|karo|accha|achha|kya|aaj|abhi|hai)\b/g, " ")
     .replace(/\b(?:please|can|could|would|you|i|me|us|we|show|suggest|give|recommend|find|get|some|any|a|few|good|nice|what|whats|is|are|should|eat|have|order|for|my|today|tonight|now|ideas?|suggestions?|options?|recommendations?|picks?)\b/g, " ")
     .replace(/[^a-z]+/g, "");
   return rest === "";
@@ -81,7 +91,23 @@ export function mealOnly(text: string): boolean {
 /** Dish bases or families excluded for this request: "no dosa today", "anything but biryani". */
 export function dishExclusions(text: string): { exclude: string[]; rest: string } {
   const exclude: string[] = [];
-  const rest = text.replace(/\b(?:no|not|without|except|other than|anything but|nothing but|skip)\s+(?:any\s+|more\s+)?((?:[a-z]+[- ]?){1,3}?)(?=\s*(?:today|tonight|now|this time|please|for now|[,.!?;]|$|\s(?:something|anything|instead|but|and|or)\b))/gi, (whole, phrase: string) => {
+  const known = (phrase: string) => {
+    const words = normalizedName(phrase).split(" ");
+    for (let size = words.length; size > 0; size--) {
+      const tail = words.slice(-size).join(" ");
+      const found = [tail, tail.replace(/s$/, "")].find((value) => familyTags.has(value) || isKnownBase(value));
+      if (found) return { found, kept: words.slice(0, -size).join(" ") };
+    }
+    return null;
+  };
+  // Hinglish negates after the dish: "aaj dosa nahi", "biryani ke alawa", "paneer mat".
+  const hinglish = text.replace(/\b((?:[a-z]+ ){0,2}[a-z]+)\s+(?:nahi|nahin|nhi|mat|ke alawa|ke siwa|chhod ke|chhodkar)\b/gi, (whole, phrase: string) => {
+    const hit = known(phrase);
+    if (!hit) return whole;
+    exclude.push(hit.found);
+    return " " + hit.kept + " ";
+  });
+  const rest = hinglish.replace(/\b(?:no|not|without|except|other than|anything but|nothing but|skip|bina)\s+(?:any\s+|more\s+)?((?:[a-z]+[- ]?){1,3}?)(?=\s*(?:today|tonight|now|this time|please|for now|[,.!?;]|$|\s(?:something|anything|instead|but|and|or)\b))/gi, (whole, phrase: string) => {
     const words = normalizedName(phrase).split(" ");
     for (let size = words.length; size > 0; size--) {
       const candidate = words.slice(0, size).join(" ").replace(/s$/, "");
@@ -129,14 +155,21 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   // P07.6: personalized recommendations for signed-in Genie with a feature switch on.
   const settings = recommendationSettings();
   const personal = context.mode === "web" && (settings.memory || settings.time);
+  // P07.7: Roman-script Hinglish (approved bonus B1). Off keeps every reply in English.
+  const hinglish = hinglishEnabled();
+  /** The same verified facts in the thread's language. Checkout summaries and buttons stay English. */
+  const say = (english: string, hindi: string) => state.locale === "hi-Latn" ? hindi : english;
   // Rendered, allowlisted explanations for offers returned in this turn. Raw metadata is never kept.
   const explained = new Map<string, string>();
   const end = (assistant: string, actions?: ChatAction[]) => {
     if (actions?.length) output.actions = actions.slice(0, 4);
+    const asksNuts = /peanuts, tree nuts, or both\?$/.test(assistant);
     // While an allergy is unresolved, every list carries a reminder of how it is being handled.
-    if (state.caution && (searched || remind) && !/peanuts, tree nuts, or both\?$/.test(assistant)) {
+    if (state.caution && (searched || remind) && !asksNuts) {
       notes.push("You mentioned a nut allergy, so I'm leaving out dishes that list " + cautionWords(state.caution.avoid) + " until you tell me which you avoid.");
     }
+    // The allergy question stays in English, with a clear Hinglish explanation.
+    if (asksNuts && state.locale === "hi-Latn") notes.push(hi.allergyHint);
     return { result: output, assistant: [assistant, ...new Set(notes)].join(" "), usage, state };
   };
   /** Filters for reads. An unresolved allergy is excluded from what is shown, but never stored as a restriction. */
@@ -281,19 +314,29 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         + " would bring your cart to " + rupees(total);
     const source = fromProfile ? "your saved profile budget of " + rupees(cap) : "the " + rupees(cap) + " limit you set in this chat";
     let message = what + ", which is " + rupees(over) + " over " + source + ". Nothing changed — " + (cart ? cartLine(cart).replace(/^Your/, "your") : "your cart is as it was.");
+    // The same verified figures in Hinglish: "2 × Masala Dosa ka total ₹544 hoga, jo ... se ₹44 zyada hai."
+    const hiWhat = attempt.action === "set" ? hiQuantity(attempt.quantity, attempt.name) + " ka total " + rupees(total) + " hoga"
+      : (attempt.action === "add" ? (attempt.extra?.length ? attempt.name : hiQuantity(attempt.quantity, attempt.name)) + " add karne se" : attempt.name + " swap karne se")
+        + " cart " + rupees(total) + " ka ho jayega";
+    let hindi = hiWhat + ", jo " + (fromProfile ? "aapke saved profile budget " + rupees(cap) : "is chat ki " + rupees(cap) + " limit") + " se " + rupees(over)
+      + " zyada hai. Kuch nahi badla — " + (cart ? hi.cartLine(cart) : "cart waisa hi hai.");
     let actions: ChatAction[];
     if (fromProfile) {
       message += " To spend more, raise the default budget in your profile, or I can find cheaper options.";
+      hindi += " Zyada kharch karne ke liye profile mein budget badhaiye, ya main saste options dhoondh sakta hoon.";
       actions = [{ kind: "cheaper", label: "Find cheaper options" }, { kind: "profile", label: "Edit profile budget" }, { kind: "decline", label: "Keep current cart" }];
     } else if (context.mode === "web") {
       state.pending = { kind: "revise_limit", id: randomUUID(), amount: total, key: "max_total", then: attempt, sessionId: context.sessionId, ...expiry() };
       message += " Would you like to raise this order's budget to " + rupees(total) + "?";
+      hindi += " Kya is order ka budget " + rupees(total) + " kar dun?";
       actions = [{ kind: "approve", label: "Raise budget to " + rupees(total) + " and continue" },
         { kind: "cheaper", label: "Find cheaper options" }, { kind: "decline", label: "Keep current cart" }];
     } else {
       message += " Which cheaper option would you like instead?";
+      hindi += " Iske badle kaunsa sasta option chahiye?";
       actions = [];
     }
+    message = say(message, hindi);
     output.error = { code: "BUDGET_EXCEEDED", message, retryable: false };
     return end(message, actions);
   }
@@ -334,7 +377,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     let start = 1;
     if (append && state.list && state.list.kind === kind) {
       start = state.list.items.length + 1;
-      state.list = { ...state.list, items: [...state.list.items, ...items].slice(0, 60), next_offset: meta.next_offset };
+      state.list = { ...state.list, items: [...state.list.items, ...items].slice(0, 60), next_offset: meta.next_offset, batchStart: start };
     } else {
       if (state.list) state.previousList = state.list;
       // A new search moves on from replacing a cart dish.
@@ -375,7 +418,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   function reveal(list: ActiveList, revealed: { offer: Offer; reason?: string }[], hidden: { offer: Offer; reason?: string }[], next: number | null) {
     const start = list.items.length + 1;
     const items = revealed.map(({ offer, reason }) => ({ ...itemOf(offer), ...(reason && { reason }) }));
-    state.list = { ...list, items: [...list.items, ...items].slice(0, 60), hidden, next_offset: next };
+    state.list = { ...list, items: [...list.items, ...items].slice(0, 60), hidden, next_offset: next, batchStart: start };
     state.choices = state.list.items.map((item) => item.id);
     state.topic = "list";
     output.offers = revealed.map(({ offer }) => offer);
@@ -408,7 +451,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const shown = fresh.slice(0, Math.min(pageSize, room));
     const rest = fresh.slice(shown.length, shown.length + batchSize).map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) }));
     const start = reveal(list, shown.map((offer) => ({ offer, ...(explained.get(offer.best.dish_id) && { reason: explained.get(offer.best.dish_id)!.slice(0, 140) }) })), rest, ended ? null : offset);
-    return end("Here are options " + start + " to " + (start + shown.length - 1) + ".");
+    return end(say("Here are options " + start + " to " + (start + shown.length - 1) + ".", hi.more(start, start + shown.length - 1)));
   }
 
   async function fetchPage(list: ActiveList, offset: number, size: number) {
@@ -628,15 +671,68 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return { cart, id, reason: id ? undefined : "ambiguous" as const };
     }
     // Positions point at the visible list first; the dish must be in the cart.
-    const byList = mentionedPositions(phrase).length ? resolveIn(phrase, visibleItems().map(referable)) : null;
+    const byList = mentionedPositions(phrase).length ? resolveIn(phrase, visibleItems().map(referable), listContext()) : null;
     if (byList?.kind === "found" && byList.ids.length === 1 && items.some((item) => item.id === byList.ids[0])) return { cart, id: byList.ids[0] };
     const found = resolveIn(phrase, items, { focus: state.focus });
     if (found.kind === "found" && found.ids.length === 1) return { cart, id: found.ids[0] };
     return { cart, id: undefined, reason: found.kind === "ambiguous" ? "ambiguous" as const : "missing" as const };
   }
   const whichCart = (cart: Cart, verb: string) => cart.items.length
-    ? "Which dish should I " + verb + " — " + joinWords(cart.items.map((line) => line.name)).replace(/ and ([^,]*)$/, " or $1") + "?"
-    : "Your cart is empty. What would you like to add?";
+    ? say("Which dish should I " + verb + " — " + joinWords(cart.items.map((line) => line.name)).replace(/ and ([^,]*)$/, " or $1") + "?",
+      hi.which(cart.items.map((line) => line.name), verb === "remove"))
+    : say("Your cart is empty. What would you like to add?", hi.emptyCart);
+  /** Reference context for the visible list: focus, and where the latest revealed batch starts. */
+  const listContext = () => ({ focus: state.focus, batchStart: state.list?.batchStart });
+
+  /**
+   * "Make it two if the total stays under ₹500" / "do kar do agar 500 ke andar hai". The projected
+   * total is computed from the live cart and the write carries that cart's version, so the check and
+   * the change describe the same basket. A failed condition changes nothing, and a condition never
+   * raises, clears or replaces a budget.
+   */
+  async function conditionalEdit(edit: { action: string; quantity: number; ref: string }, condition: Condition) {
+    state.pending = null;
+    const limit = condition.max_total;
+    const cart = await liveCart();
+    const failed = (quantity: number, name: string, total: number) => end(say(
+      countWord(quantity).replace(/^./, (c) => c.toUpperCase()) + " × " + name + " would cost " + rupees(total) + ", over the " + rupees(limit)
+        + " limit in your condition, so I didn't change anything. " + cartLine(cart),
+      hi.conditionFailed(quantity, name, total, limit) + " " + hi.cartLine(cart)));
+    const within = say(", within your " + rupees(limit) + " condition", " (" + rupees(limit) + " ki condition ke andar)");
+    if (edit.action === "add") {
+      const visible = visibleItems();
+      const found = resolveIn(edit.ref, visible.map(referable), listContext());
+      if (found.kind === "out_of_range") return end(say("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one would you like?", hi.outOfRange(found.size)));
+      if (found.kind !== "found" || found.ids.length !== 1) {
+        return end(visible.length ? say("Which option do you mean? Nothing has changed.", hi.unmatched) : say("I don't have a list of options to choose from yet. What would you like to eat?", hi.noList));
+      }
+      const pick = visible.find((item) => item.id === found.ids[0])!;
+      if (cart.items.length && cart.restaurant_id && cart.restaurant_id !== pick.restaurant_id) {
+        return end(say(pick.name + " is from a different restaurant, so adding it would replace your cart. I haven't changed anything; ask without the condition if you want to switch.",
+          pick.name + " doosre restaurant se hai, isliye cart replace karna padega. Maine kuch nahi badla."));
+      }
+      const projected = cart.total + pick.price * edit.quantity;
+      if (projected > limit) return failed(edit.quantity, pick.name, projected);
+      const result = await runEdit("add", pick.id, edit.quantity, { action: "add", dishId: pick.id, quantity: edit.quantity, name: pick.name });
+      if (result === "switch") return end(say("Your cart changed. Nothing was added.", "Aapka cart badal gaya. Kuch add nahi hua."));
+      if (!("version" in result)) return result;
+      return end(say("I've added " + quantityOf(edit.quantity, pick.name) + within + ". " + totalLine(result),
+        hi.added([hiQuantity(edit.quantity, pick.name)], pick.restaurant).replace(/\.$/, "") + within + ". " + hi.totalLine(result)));
+    }
+    const target = await cartTarget(edit.ref);
+    if (!target.id) return end(target.reason === "empty" ? say("Your cart is empty. What would you like to add?", hi.emptyCart) : whichCart(cart, "change"));
+    const line = cart.items.find((item) => item.dish_id === target.id)!;
+    const wanted = edit.action === "increment" ? line.quantity + edit.quantity : edit.action === "decrement" ? line.quantity - 1
+      : edit.action === "double" ? line.quantity * 2 : edit.quantity;
+    if (wanted < 1 || wanted > 50) return end(say("How many servings would you like, between 1 and 50?", hi.askQuantity));
+    if (wanted === line.quantity) return end(say("You already have " + quantityOf(wanted, line.name) + ". " + totalLine(cart), hi.already(wanted, line.name) + " " + hi.totalLine(cart)));
+    const projected = cart.total - line.subtotal + line.unit_price * wanted;
+    if (projected > limit) return failed(wanted, line.name, projected);
+    const result = await runEdit("set", line.dish_id, wanted, { action: "set", dishId: line.dish_id, quantity: wanted, name: line.name });
+    if (result === "switch") return end(say("Your cart changed.", "Aapka cart badal gaya."));
+    if (!("version" in result)) return result;
+    return end(say("Done — you now have " + quantityOf(wanted, line.name) + within + ". " + totalLine(result), hi.set(wanted, line.name).replace(/\.$/, "") + within + ". " + hi.totalLine(result)));
+  }
 
   async function searchElsewhere() {
     const target = state.replace;
@@ -888,8 +984,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   // ---- Main turn -----------------------------------------------------------------------
   try {
     const selection = input.selection;
+    // Typed text sets the thread language; buttons carry English labels and never change it.
+    if (!hinglish) state.locale = "en";
+    else if (!selection) state.locale = detectLocale(text, state.locale);
+    // A Hinglish "no" declines like "no". Casual agreement ("haan", "theek hai") never approves anything.
+    const hiDecline = hinglish && !selection && /^(?:nahi|nahin|nhi|na|mat karo|rehne do|rehne dijiye|nahi chahiye)[.!]?$/i.test(text.trim());
+    const hiAssent = hinglish && !selection && /^(?:haan|haa|han|ji|ji haan|haan ji|theek hai|thik hai|chalega|haan kar do)[.!]?$/i.test(text.trim());
     const yes = affirmative.test(text) || selection?.kind === "action" && selection.ref === "approve";
-    const no = negative.test(text) || selection?.kind === "action" && selection.ref === "decline";
+    const no = negative.test(text) || hiDecline || selection?.kind === "action" && selection.ref === "decline";
     if (input.review_id || input.stage_nonce) {
       if (context.mode !== "web" || active || input.review_id !== state.reviewId || !input.review_id || !input.stage_nonce || !(affirmative.test(text) || negative.test(text))) {
         throw new CommerceError("STAGE_INVALID", "Use the active order review to confirm or decline.");
@@ -937,15 +1039,38 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       } else if (/avoid/i.test(pending.question)) return end(pending.question);
     }
 
-    // Explicit price-limit revisions come before search parsing so "budget to 600" is never read as a new search cap.
     // Button actions carry a display label; only the structured selection is interpreted.
     const fromButton = selection?.kind === "action" || selection?.kind === "replace" || selection?.kind === "more";
+
+    // P07.7: conditional edits (both languages) and Hinglish whole-message commands are read first,
+    // so "do kar do agar 500 ke andar hai" is never stored as a ₹500 budget and a negated number is
+    // never applied. Each has exactly one interpretation; anything else continues unchanged.
+    const hiCommand = hinglish && !selection ? hinglishCommand(text) : null;
+    const conditional = selection ? null : englishCondition(text);
+    if (hiAssent && (active || state.reviewId)) return end(hi.notAssent);
+    if (typeof conditional === "object" && conditional) return await conditionalEdit(conditional.edit, conditional.condition);
+    if ((hiCommand?.kind === "edit" || hiCommand?.kind === "add") && hiCommand.condition) {
+      const edit = hiCommand.kind === "add" ? { action: "add" as const, quantity: hiCommand.quantity, ref: hiCommand.ref }
+        : { action: hiCommand.action, quantity: hiCommand.quantity, ref: hiCommand.ref };
+      return await conditionalEdit(edit, hiCommand.condition);
+    }
+    if (hiCommand?.kind === "negated" && !hiDecline) {
+      state.pending = null;
+      const cart = await liveCart().catch(() => null);
+      return end(say("Okay, I haven't changed the quantity. ", hi.negated + " ") + (cart ? say(cartLine(cart), hi.cartLine(cart)) : ""));
+    }
+    if (hiCommand?.kind === "ask_quantity") return end(say("How many would you like? For example, \"make it 2\".", hi.askQuantity));
+
+    // Explicit price-limit revisions come before search parsing so "budget to 600" is never read as a new search cap.
     const revisionIntent = fromButton ? null : budgetIntent(text);
     if (revisionIntent && state.pending?.kind !== "restriction") return await handleBudget(revisionIntent);
 
     // "No dosa today": a dish exclusion for this request only, never an allergy or a saved preference.
-    const exclusion = personal && !fromButton ? dishExclusions(text) : { exclude: [], rest: text };
+    const exclusion = (personal || hinglish) && !fromButton ? dishExclusions(text) : { exclude: [], rest: text };
     if (exclusion.exclude.length) text = exclusion.rest;
+    // Restored if a guard later refuses the turn, so an unclear condition never leaves a budget behind.
+    const hardBefore = state.hard;
+    const originBefore = state.budgetOrigin;
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
@@ -968,7 +1093,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           + " in this conversation. Your saved profile is unchanged. What would you like to eat?");
       }
     }
-    const hot = parsed.hard.min_spice === 4 && /\bspicy\b/i.test(text);
+    const hot = parsed.hard.min_spice === 4 && spicyWords.test(text);
     if (hot) delete parsed.hard.min_spice;
     if (parsed.hard.max_total !== undefined && state.hard.max_total !== undefined && parsed.hard.max_total > state.hard.max_total) {
       if (context.mode !== "web") return end("Your earlier limit of " + rupees(state.hard.max_total) + " still applies. Which cheaper dish would you like?");
@@ -1046,14 +1171,23 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
     const visible = visibleItems();
     // Menu: a card's button sends the dish or restaurant ID; text can name the restaurant.
-    if (selection?.kind === "menu" || /^(?:(?:show|view|open|see|browse)(?: me)? (?:the )?)?(?:full )?menu\b/i.test(text)) {
+    // "View the menu of the first one", "open the menu for option 2", "teesre wale ka menu dikhao":
+    // a position in the visible list names the restaurant.
+    const pointsAtOption = mentionedPositions(text).length > 0 || /\b(?:last|latest|newest|aakhri|akhri)\b/i.test(text);
+    const menuByText = /^(?:(?:show|view|open|see|browse)(?: me)? (?:the )?)?(?:full )?menu\b/i.test(text)
+      || (/\bmenu\b/i.test(text) && !/^(?:add|remove|drop|swap|replace|order|put)\b/i.test(text) && (pointsAtOption || /\bmenu (?:dikhao|dikhaiye|kholo|batao)\b/i.test(text)));
+    if (selection?.kind === "menu" || menuByText) {
       const pool = [...visible, ...(state.previousList?.items ?? [])];
       const ref = selection?.ref;
       const fromRef = ref ? pool.find((item) => item.id === ref || item.restaurant_id === ref) ?? claim.choices.map(itemOf).find((item) => item.id === ref) : undefined;
+      const position = !ref && pointsAtOption ? resolveIn(text, visible.map(referable), listContext()) : null;
+      if (position?.kind === "out_of_range") return end(say("There " + (position.size === 1 ? "is only one option" : "are only " + position.size + " options") + " in the current list. Which one's menu should I open?", hi.outOfRange(position.size)));
+      const positioned = position?.kind === "found" && position.ids.length === 1 ? visible.find((item) => item.id === position.ids[0]) : undefined;
       const named = !ref ? pool.find((item) => normalizedName(text).includes(normalizedName(item.restaurant))) : undefined;
       const restaurants = [...new Set(visible.map((item) => item.restaurant_id))];
-      const restaurantId = /^R\d{3}$/.test(ref ?? "") ? ref : fromRef?.restaurant_id ?? named?.restaurant_id ?? (restaurants.length === 1 ? restaurants[0] : undefined);
-      if (!restaurantId) return end("Which restaurant's menu should I open? Use View menu on one of the options, or tell me the restaurant name.");
+      const restaurantId = /^R\d{3}$/.test(ref ?? "") ? ref : fromRef?.restaurant_id ?? positioned?.restaurant_id ?? named?.restaurant_id ?? (restaurants.length === 1 ? restaurants[0] : undefined);
+      if (!restaurantId) return end(say("Which restaurant's menu should I open? Use View menu on one of the options, or tell me the restaurant name.",
+        "Kaunse restaurant ka menu kholun? Kisi option par View menu dabaiye, ya restaurant ka naam batayiye."));
       const menu = await call("get_menu", { restaurant_id: restaurantId, filters: reads(), prefer: menuPreference(preferenceFor(state.soft)), limit: pageSize });
       const matching = menu.matching ?? menu.dishes.length;
       if (!menu.restaurant.is_open) return end(menu.restaurant.name + " is closed right now, so it can't take orders.");
@@ -1074,7 +1208,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Progressive loading continues the same numbered list.
     if (selection?.kind === "more" || moreIntent.test(text) || (selection?.kind === "action" && selection.ref === "more")) {
       const list = state.list;
-      if (!list) return end("I don't have a list to continue yet. What would you like to see?");
+      if (!list) return end(say("I don't have a list to continue yet. What would you like to see?", hi.noList));
       if (list.basis !== undefined && list.kind === "recommendations") {
         if (list.basis !== basisOf(reads(), list.request)) {
           // Restrictions changed since this batch was ranked: never reveal stale choices; present a clearly new list.
@@ -1088,17 +1222,18 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           const room = 60 - list.items.length;
           const next = list.hidden.slice(0, Math.min(pageSize, room));
           const start = reveal(list, next, list.hidden.slice(next.length), list.next_offset);
-          return end("Here are options " + start + " to " + (start + next.length - 1) + (list.matching ? " of " + list.matching : "") + ".");
+          return end(say("Here are options " + start + " to " + (start + next.length - 1) + (list.matching ? " of " + list.matching : "") + ".", hi.more(start, start + next.length - 1)));
         }
         if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + (summary() || "your profile") + " are shown above.");
         return await continueBatch(list);
       }
       if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + summary() + " are shown above.");
       const page = await fetchPage(list, list.next_offset, pageSize);
+      page.offers = page.offers.filter((offer) => !excluded(offer, list.request.exclude));
       if (!page.offers.length) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + summary() + "."); }
       showList(list.kind, page.offers, list.request, { next_offset: page.next_offset, title: list.title }, true);
       const first = output.list!.start;
-      return end("Here are options " + first + " to " + (first + page.offers.length - 1) + (list.matching ? " of " + list.matching : "") + ".");
+      return end(say("Here are options " + first + " to " + (first + page.offers.length - 1) + (list.matching ? " of " + list.matching : "") + ".", hi.more(first, first + page.offers.length - 1)));
     }
 
     if (backIntent.test(text)) {
@@ -1142,13 +1277,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (/cancel/i.test(text)) return end("This order is " + output.order.status.toLowerCase().replace(/_/g, " ") + " and can no longer be cancelled.");
       return end("Your order is " + output.order.status.toLowerCase().replace(/_/g, " ") + ".");
     }
-    if (/^(?:(?:please |can i )?(?:show|view|check|see|what(?:'s| is) in) (?:me )?)?(?:the |my )?(?:cart|basket)[?.!]?$/i.test(text)) {
-      const cart = await liveCart(); return end(cartLine(cart));
+    if (hiCommand?.kind === "view_cart" || /^(?:(?:please |can i )?(?:show|view|check|see|what(?:'s| is) in) (?:me )?)?(?:the |my )?(?:cart|basket)[?.!]?$/i.test(text)) {
+      const cart = await liveCart(); return end(say(cartLine(cart), hi.cartLine(cart)));
     }
     if (/^(?:please )?(?:checkout|check out|review(?: (?:my|the))?(?: order| cart)?|preview(?: my order)?|place (?:my|the) order)[.?!]?$/i.test(text)) return await preview();
 
     if (compareIntent.test(text)) {
-      const found = resolveIn(text, visible.map(referable));
+      const found = resolveIn(text, visible.map(referable), listContext());
       const picks = found.kind === "found" ? found.ids.map((id) => visible.find((item) => item.id === id)!) : [];
       if (picks.length < 2) return end(visible.length ? "Which two options should I compare? For example, \"compare the first and third\"." : "There's no list to compare yet. What are you looking for?");
       const lines = picks.map((item) => "Option " + (visible.indexOf(item) + 1) + ": " + item.name + " at " + item.restaurant + " — " + rupees(item.price)
@@ -1162,13 +1297,16 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (/\b(?:my usual|the usual|usual order|my regular(?: order)?)\b/i.test(text)) return await remembered("usual");
       if (/\b(?:order again|reorder|re-order|same (?:as|order as) (?:last time|before)|what i (?:had|ordered|got) (?:last time|before)|my last order)\b/i.test(text)) return await remembered("again");
     }
-    let command = editIntent(text);
+    // A Hinglish command becomes the same structured edit as English, so the same cart checks apply.
+    let command = hiCommand?.kind === "edit" ? { action: hiCommand.action, quantity: hiCommand.quantity, ref: hiCommand.ref } as ReturnType<typeof editIntent>
+      : hiCommand?.kind === "add" ? { action: "add", quantity: hiCommand.quantity, ref: hiCommand.ref, verb: "select" } as ReturnType<typeof editIntent>
+        : editIntent(text);
     const change = refinement(text);
     let preferenceOnly = false;
     if (!command && active?.kind === "clarify") {
       const options = active.action === "add" ? visible.map(referable)
         : (await liveCart()).items.map((line) => ({ id: line.dish_id, name: line.name, price: line.unit_price }));
-      const found = resolveIn(selection?.ref ?? text, options.filter((option) => active.options.includes(option.id)));
+      const found = resolveIn(selection?.ref ?? text, options.filter((option) => active.options.includes(option.id)), listContext());
       if (found.kind === "found" && found.ids.length === 1) command = { action: active.action, ref: found.ids[0], quantity: active.quantity } as ReturnType<typeof editIntent>;
     }
     if (selection?.kind === "choice" && !command) return end("Which of the current options would you like?");
@@ -1182,7 +1320,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const inCart = (id: string | null | undefined): id is string => Boolean(id && cart.items.some((line) => line.dish_id === id));
       let anchorId: string | undefined;
       if (mentionedPositions(text).length) {
-        const found = resolveIn(text, visible.map(referable));
+        const found = resolveIn(text, visible.map(referable), listContext());
         if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one do you mean?");
         if (found.kind === "found" && found.ids.length === 1) anchorId = found.ids[0];
       } else {
@@ -1224,9 +1362,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         return await startReplacement(target.id);
       }
       if (command.action === "add") {
-        const found = resolveIn(command.ref, visible.map(referable), { focus: state.focus });
+        const found = resolveIn(command.ref, visible.map(referable), listContext());
         const replacing = state.replace && state.list?.kind === "replacements";
-        if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one would you like?");
+        if (found.kind === "out_of_range") return end(say("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one would you like?", hi.outOfRange(found.size)));
         if (found.kind === "found" && replacing && verb === "select" && found.ids.length === 1) {
           return await swapTo(state.replace!.dishId, visible.find((item) => item.id === found.ids[0])!);
         }
@@ -1246,7 +1384,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
               [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
           }
           if (!("version" in result)) return result;
-          return end("I've added " + joinWords(names) + " from " + picks[0].restaurant + ". " + totalLine(result));
+          return end(say("I've added " + joinWords(names) + " from " + picks[0].restaurant + ". " + totalLine(result),
+            hi.added(picks.map((pick) => hiQuantity(command!.quantity, pick.name)), picks[0].restaurant) + " " + hi.totalLine(result)));
         }
         if (found.kind === "ambiguous") {
           const options = found.ids.map((id) => visible.find((item) => item.id === id)!).filter(Boolean);
@@ -1255,10 +1394,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         }
         const plain = isPronoun(command.ref);
         const named = command.ref.replace(/^(?:the|a|an) /i, "");
-        const positional = mentionedPositions(command.ref).length > 0 || /\b(?:last|both|other|cheaper|cheapest|spicier|spiciest)\b/i.test(command.ref);
+        const positional = mentionedPositions(command.ref).length > 0 || /\b(?:last|latest|newest|both|other|cheaper|cheapest|spicier|spiciest|aakhri|akhri)\b/i.test(command.ref);
         if (positional || plain) {
-          return end(visible.length ? "I couldn't match that to the current list. Which option number would you like?"
-            : "I don't have a list of options to choose from yet. What would you like to eat?");
+          return end(visible.length ? say("I couldn't match that to the current list. Which option number would you like?", hi.unmatched)
+            : say("I don't have a list of options to choose from yet. What would you like to eat?", hi.noList));
         }
         if (verb !== "select" && !/\b(?:and|or|if|unless)\b/i.test(named) && !/^D\d+$/i.test(named) && named.length <= 100) {
           // A named dish that isn't on screen: search for it by name, add only on a unique eligible match.
@@ -1270,7 +1409,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
             if (added === "switch") return end(pick.name + " is from " + pick.restaurant + ", a different restaurant. Replace your current cart with it?",
               [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
             if (!("version" in added)) return added;
-            return end("I've added " + quantityOf(command.quantity, pick.name) + " from " + pick.restaurant + ". " + totalLine(added));
+            return end(say("I've added " + quantityOf(command.quantity, pick.name) + " from " + pick.restaurant + ". " + totalLine(added),
+              hi.added([hiQuantity(command.quantity, pick.name)], pick.restaurant) + " " + hi.totalLine(added)));
           }
           if (matches.length) {
             showList("recommendations", matches, { query: named }, { next_offset: null, matching: matches.length, title: "Places serving " + named });
@@ -1287,7 +1427,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const target = await cartTarget(command.ref);
       const cart = target.cart;
       if (!target.id) {
-        if (target.reason === "empty") return end("Your cart is empty. What would you like to add?");
+        if (target.reason === "empty") return end(say("Your cart is empty. What would you like to add?", hi.emptyCart));
         const verb = command.action === "remove" ? "remove" : command.action === "swap" ? "swap" : "change";
         if (cart.items.length && command.action !== "swap" && command.action !== "double" && command.action !== "decrement") {
           state.pending = { kind: "clarify", action: command.action === "increment" ? "increment" : command.action, quantity: command.quantity,
@@ -1298,7 +1438,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const line = cart.items.find((item) => item.dish_id === target.id)!;
       if (command.action === "swap") {
         const replacementPhrase = command.replacement!;
-        const found = resolveIn(replacementPhrase, visible.map(referable), { focus: state.focus });
+        const found = resolveIn(replacementPhrase, visible.map(referable), listContext());
         if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one should replace " + line.name + "?");
         if (found.kind === "found" && found.ids.length === 1) {
           const pick = visible.find((item) => item.id === found.ids[0])!;
@@ -1337,40 +1477,71 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (command.action === "remove") {
         const result = await edit("remove", line.dish_id, 1);
         if (result === "switch") return end("Your cart changed.");
-        return end("I've removed " + line.name + ". " + totalLine(result));
+        return end(say("I've removed " + line.name + ". " + totalLine(result), hi.removed(line.name) + " " + hi.totalLine(result)));
       }
       const wanted = command.action === "double" ? line.quantity * 2 : command.action === "increment" ? line.quantity + command.quantity
         : command.action === "decrement" ? line.quantity - 1 : command.quantity;
       if (wanted < 1) {
         const result = await edit("remove", line.dish_id, 1);
         if (result === "switch") return end("Your cart changed.");
-        return end("That was the last " + line.name + ", so I removed it. " + totalLine(result));
+        return end(say("That was the last " + line.name + ", so I removed it. " + totalLine(result), hi.lastRemoved(line.name) + " " + hi.totalLine(result)));
       }
       if (wanted > 50) return end("Each dish can have up to 50 servings. You have " + countWord(line.quantity) + " now.");
-      if (wanted === line.quantity) return end("You already have " + quantityOf(wanted, line.name) + ". " + totalLine(cart));
+      if (wanted === line.quantity) return end(say("You already have " + quantityOf(wanted, line.name) + ". " + totalLine(cart), hi.already(wanted, line.name) + " " + hi.totalLine(cart)));
       const result = await runEdit("set", line.dish_id, wanted, attempt(wanted));
       if (result === "switch") return end("Your cart changed.");
       if (!("version" in result)) return result;
-      return end("Done — you now have " + quantityOf(wanted, line.name) + ". " + totalLine(result));
+      return end(say("Done — you now have " + quantityOf(wanted, line.name) + ". " + totalLine(result), hi.set(wanted, line.name) + " " + hi.totalLine(result)));
     }
 
-    const food = requestedFood(text);
+    // "Masala dosa dikhao" / "do dosa mangwa do": a named food and nothing else, like an explicit English request.
+    const hiFood = hinglish && !selection && !requestedFood(text) ? hinglishFood(text) : null;
+    const food = hiFood ? { ...hiFood, dish: hiFood.query, restaurant: undefined } : requestedFood(text);
     const exclude = exclusion.exclude.length ? exclusion.exclude : undefined;
     if (!exclude && /^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
       return end("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?");
     }
+    const refuse = (english: string, hindi: string) => { state.hard = hardBefore; state.budgetOrigin = originBefore; return end(say(english, hindi)); };
     // An exclusion with no named food ("no dosa today, something different") is a broad request.
-    const plan: Proposal | null = preferenceOnly || (exclude && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
-      : food && hasExplicitFoodIntent(text, food)
+    const local: Proposal | null = preferenceOnly || (exclude && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
+      : food && (hiFood || hasExplicitFoodIntent(text, food))
         ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
-        : await proposeIntent(text, signal, usage);
-    if (!plan) throw new ChatError(503, "PROVIDER_UNAVAILABLE", "I couldn't interpret that just now. Please try again, or name a dish or cuisine.");
+        : null;
+    // Only minimized text may leave the server. If nothing meaningful remains, ask instead of sending placeholders.
+    if (!local && nothingToInterpret(minimizeForModel(text))) return refuse("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start);
+    const plan = local ?? await proposeIntent(text, signal, usage);
+    if (!plan) {
+      // Never execute part of a conditional request: keep the whole condition and offer manual controls.
+      if (hasCondition(text)) {
+        output.error = { code: "PROVIDER_UNAVAILABLE", message: "The condition could not be checked.", retryable: true };
+        return refuse("I couldn't check that condition just now, so nothing changed. You can change quantities with the cart's + and − buttons, or try again in a moment.", hi.conditionUnchecked);
+      }
+      throw new ChatError(503, "PROVIDER_UNAVAILABLE", say("I couldn't interpret that just now. Please try again, or name a dish or cuisine.",
+        "Main abhi yeh samajh nahi paya. Phir se try kijiye, ya koi dish ya cuisine ka naam batayiye."));
+    }
+    if (!local) {
+      // Independent checks of the original words. A model proposal never overrules them.
+      const mutation = ["add", "set", "remove", "swap"].includes(plan.action) || Boolean(food?.order);
+      if (mutation && hasCondition(text)) {
+        return refuse("I want to get that condition exactly right, so I haven't changed your cart. Tell me the change and the limit in one short message, for example \"make it 2 if the total is under ₹500\".", hi.conditionUnclear);
+      }
+      if (mutation && quantityNegation(text)) {
+        return refuse("I'm not sure which change you want, so I haven't touched your cart. What quantity should it be?", hi.askQuantity);
+      }
+      const positions = mentionedPositions(text);
+      if (mutation && plan.quantity && plan.quantity > 1 && positions.length) {
+        return refuse("Do you mean option " + positions[0] + ", or " + plan.quantity + " servings? Nothing has changed yet.",
+          "Option " + positions[0] + " chahiye, ya " + plan.quantity + " plates? Abhi kuch nahi badla.");
+      }
+      const proposed = foodTerms(plan.query);
+      if (proposed && contradictsNegation(text, proposed)) return refuse("Okay, not " + proposed + ". What would you like instead?", hi.insteadOf(proposed));
+    }
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
     // A request that names a food is searched even if the model wanted to clarify; the results are the question.
     // If the model named none, try the message's own food words; an empty search falls back to asking.
     const guessed = needsClarification && !food?.query && !foodTerms(plan.query) ? foodWordsFromText(text) : undefined;
     if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length && !exclude) {
-      return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
+      return end(say("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start));
     }
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
       if (parsed.hard[key] !== undefined && plan.hard[key] !== undefined && parsed.hard[key] !== plan.hard[key]) {
@@ -1384,7 +1555,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     state.hard = mergeRestrictions(state.hard, plan.hard);
     // Soft taste preferences are temporary: a new request replaces the previous one.
     const softSpice = hot || change?.kind === "spicier" ? "hot" as const
-      : /\b(?:mild|not too spicy)\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
+      : /\b(?:mild|not too spicy|kam teekha|kam tikha|halka)\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
     // A meal the customer names is sent as prefer.meal; it is never derived from the clock.
     const meal = namedMeal(text);
     state.soft = { ...plan.soft, ...(softSpice && { spice: softSpice }), ...(meal && { meal }) };
@@ -1423,7 +1594,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const eligible = byName.length ? byName : scoped;
     if (!eligible.length && guessed) {
       if (calls < limit) await liveCart();
-      return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
+      return end(say("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start));
     }
     if (!eligible.length) {
       // Find the limiting flexible constraint (never diet or allergens) with one extra read.
@@ -1482,8 +1653,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.");
     }
     const without = exclude ? ", leaving out " + joinWords(exclude) : "";
-    return end("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
-      + (query ? (group === "restaurant" ? " serving " : " for ") + query : prefer?.meal ? " for " + prefer.meal : "") + (scope ? " that fit " + scope : "") + without + ".");
+    return end(say("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
+      + (query ? (group === "restaurant" ? " serving " : " for ") + query : prefer?.meal ? " for " + prefer.meal : "") + (scope ? " that fit " + scope : "") + without + ".",
+    hi.options(total > shown ? "top " + shown + " (kul " + total + " mein se)" : shown + " " + noun + (shown === 1 ? "" : "s"), query ?? prefer?.meal, scope,
+      exclude ? ", " + joinWords(exclude) + " ke bina" : "")));
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);

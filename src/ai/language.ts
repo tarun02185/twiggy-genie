@@ -77,10 +77,11 @@ export type Refinement = { kind: "less_spicy" | "spicier" | "cheaper" | "similar
 /** Relative adjustments to whatever is currently being discussed. */
 export function refinement(text: string): Refinement | null {
   const clean = text.toLowerCase();
-  if (/\b(?:less spicy|less hot|milder|not as spicy|lower spice|mild(?:er)? one|something mild|tone (?:it|the spice) down)\b/.test(clean)) return { kind: "less_spicy" };
-  if (/\b(?:spicier|more spicy|hotter|more heat|extra spicy)\b/.test(clean)) return { kind: "spicier" };
-  if (/\b(?:cheaper|less expensive|lower price|more affordable|budget friendly|cheaper ones?)\b/.test(clean)) return { kind: "cheaper" };
-  if (/\b(?:similar|something like|options like|like (?:the|that|this)|same kind|same type)\b/.test(clean)) return { kind: "similar" };
+  // Hinglish forms: "kam teekha", "halka wala", "zyada teekha", "sasta wala", "isi jaisa".
+  if (/\b(?:less spicy|less hot|milder|not as spicy|lower spice|mild(?:er)? one|something mild|tone (?:it|the spice) down|kam (?:teekha|tikha|teekhi|spicy|mirch)|halka(?: wala)?|halki)\b/.test(clean)) return { kind: "less_spicy" };
+  if (/\b(?:spicier|more spicy|hotter|more heat|extra spicy|(?:zyada|jyada|aur) (?:teekha|tikha|teekhi|spicy))\b/.test(clean)) return { kind: "spicier" };
+  if (/\b(?:cheaper|less expensive|lower price|more affordable|budget friendly|cheaper ones?|sasta|saste|sasti|kam (?:daam|price|keemat) (?:wala|wale|wali))\b/.test(clean)) return { kind: "cheaper" };
+  if (/\b(?:similar|something like|options like|like (?:the|that|this)|same kind|same type|(?:isi|usi|iske|uske) jais[aei]|aisa hi|waisa hi)\b/.test(clean)) return { kind: "similar" };
   return null;
 }
 

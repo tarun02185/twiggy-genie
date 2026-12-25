@@ -28,6 +28,8 @@ export default defineConfig({
         ENABLE_MEMORY: process.env.ENABLE_MEMORY ?? "",
         ENABLE_TIME_HINTS: process.env.ENABLE_TIME_HINTS ?? "",
         TWIGGY_TEST_CLOCK: process.env.TWIGGY_TEST_CLOCK ?? "",
+        // Approved bonus B1 (P07.7): Hinglish stays off unless a browser run opts in.
+        ENABLE_HINGLISH: process.env.ENABLE_HINGLISH ?? "",
       } : {}),
     } : { DATABASE_URL: "", DIRECT_DATABASE_URL: "" },
   },
