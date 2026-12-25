@@ -6,7 +6,7 @@ import { conversationState } from "../../../../contracts/chat";
 import { turns } from "../../../../db/schema";
 import { privateJson, problem, readJson } from "../../../../server/http";
 import { synthesize } from "../../../../server/voice";
-import { ownedConversation, voiceAccess, voiceProblem } from "../../../../server/voice-access";
+import { ownedConversation, reserveVoiceCall, voiceAccess, voiceProblem } from "../../../../server/voice-access";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -29,6 +29,7 @@ export async function POST(request: Request) {
     const locale = hinglishOn() && detectLocale(turn.userText, current.success ? current.data.locale : "en") === "hi-Latn" ? "hi" : "en";
     const summary = speechSummary({ assistant_text: turn.assistantText, result: turn.result }, locale);
     if (!summary) return problem(422, "NOTHING_TO_READ", "There's nothing to read aloud for this reply.");
+    await reserveVoiceCall(identity);
     const spoken = await synthesize(summary.speech, summary.locale);
     return privateJson({ ok: true, data: {
       display: summary.display, locale: summary.locale, mime: spoken.mime, audio: spoken.audio.toString("base64"), latency_ms: spoken.latency_ms,

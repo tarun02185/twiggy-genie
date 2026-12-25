@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { privateJson, problem, readJson } from "../../../../server/http";
 import { checkClip, issueVoiceDraft, MAX_CLIP_BYTES, transcribe } from "../../../../server/voice";
-import { ownedConversation, voiceAccess, voiceProblem } from "../../../../server/voice-access";
+import { ownedConversation, reserveVoiceCall, voiceAccess, voiceProblem } from "../../../../server/voice-access";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -35,6 +35,7 @@ export async function POST(request: Request) {
     await ownedConversation(identity, conversation.data);
     const bytes = Buffer.from(await audio.arrayBuffer());
     const clip = await checkClip(bytes, audio.type, declared);
+    await reserveVoiceCall(identity);
     const result = await transcribe(bytes, clip.format);
     if (result.text.length < 2) return problem(422, "EMPTY_TRANSCRIPT", "I couldn't hear that clearly. Try again or type your message.");
     return privateJson({ ok: true, data: {

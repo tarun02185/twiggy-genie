@@ -185,6 +185,19 @@ describe.skipIf(!testDatabaseUrl)("P07.9 voice drafts, playback and checkout pro
     expect((await me.read()).turns).toHaveLength(0);
   });
 
+  it("reserves daily capacity only for provider attempts across both speech routes", async () => {
+    vi.stubEnv("VOICE_DAILY_CAP", "1");
+    const me = await customer();
+    const other = await customer();
+    const reply = await me.send("Make it two");
+    expect((await me.transcribe(new Blob(["bad"], { type: "audio/webm" }))).status).toBe(415);
+    expect((await other.speak(reply.last.id, me.id)).status).toBe(404);
+    expect((await me.speak(randomUUID())).status).toBe(404);
+    expect((await me.speak(reply.last.id)).status).toBe(200);
+    const capped = await other.transcribe(clip("show dosa"));
+    expect([capped.status, capped.body.error?.code]).toEqual([503, "VOICE_QUOTA"]);
+  });
+
   it("rate-limits each owner and enforces the shared daily cap", async () => {
     const me = await customer();
     const statuses: number[] = [];

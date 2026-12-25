@@ -22,11 +22,13 @@ export async function voiceAccess(request: Request, bucket: string, perMinute: n
   if (provider && !voiceConfigured()) throw new VoiceError(503, "VOICE_UNAVAILABLE", "Voice is unavailable right now. Type your message instead.");
   const mine = await consumeRateWindow(identity.db, bucket, identity.ownerId, perMinute);
   if (!mine.allowed) throw new VoiceError(429, "RATE_LIMITED", "Voice is busy. Try again in a moment, or type your message.");
-  if (provider) {
-    const shared = await consumeRateWindow(identity.db, "voice-daily", "all-customers", dailyCap(), "day");
-    if (!shared.allowed) throw new VoiceError(503, "VOICE_QUOTA", "Voice has reached today's limit. Type your message instead.");
-  }
   return identity;
+}
+
+/** Reserve only after local validation and ownership checks, just before contacting the provider. */
+export async function reserveVoiceCall(identity: Awaited<ReturnType<typeof getWebContext>>) {
+  const shared = await consumeRateWindow(identity.db, "voice-daily", "all-customers", dailyCap(), "day");
+  if (!shared.allowed) throw new VoiceError(503, "VOICE_QUOTA", "Voice has reached today's limit. Type your message instead.");
 }
 
 export async function ownedConversation(identity: Awaited<ReturnType<typeof getWebContext>>, id: string) {
