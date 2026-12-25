@@ -65,3 +65,60 @@ export function englishCondition(text: string): { edit: Edit; condition: Conditi
   if (!Number.isSafeInteger(value) || max < 0) return "unparsed";
   return { edit, condition: { max_total: max } };
 }
+
+const countWords: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
+};
+
+/** True when the customer's own words state this quantity, as digits or a number word. */
+export function mentionsCount(text: string, quantity: number) {
+  const words = text.toLowerCase().replace(/[₹,]/g, " ").match(/[a-z]+|\d+/g) ?? [];
+  return words.some((word) => (/^\d+$/.test(word) ? Number(word) : countWords[word]) === quantity);
+}
+
+/** "One more", "aur", "extra": an increase, never a new absolute quantity. */
+export const incrementCue = (text: string) => /\b(?:more|another|extra|additional|aur|zyada|ek aur)\b/i.test(text);
+
+/**
+ * Independent check of a model-read conditional limit (P07.7). The model may read any natural
+ * wording, but its limit is used only when it matches an amount the customer actually wrote and
+ * the proposal limits nothing but the total. The result never exceeds the stated amount, and a
+ * "below"/"kam" wording is strict. Inverted conditions ("unless", "warna") are never accepted.
+ */
+export function checkedCondition(text: string, proposed: Record<string, unknown>): Condition | null {
+  const keys = Object.entries(proposed).filter(([, value]) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)).map(([key]) => key);
+  const limit = proposed.max_total;
+  if (keys.length !== 1 || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0) return null;
+  if (/\b(?:unless|warna|varna|otherwise)\b/i.test(text)) return null;
+  const amounts = [...text.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\d{1,7}/g)].map((match) => Number(match[0]));
+  const stated = [...new Set(amounts.filter((amount) => amount === limit || amount === limit + 1))];
+  if (stated.length !== 1) return null;
+  // "At or below", "or less", "at most" include the amount even though they contain "below"/"less".
+  const inclusive = /\b(?:at or below|or below|or under|or less|at most|up to|upto|no more than|not more than|tak)\b/i.test(text);
+  const strict = !inclusive && /\b(?:under|below|less than|lower than|beneath|kam|neeche|niche)\b/i.test(text);
+  return { max_total: Math.min(limit, strict ? stated[0] - 1 : stated[0]) };
+}
+
+/**
+ * The action part of a conditional sentence, so negation inside the condition ("as long as I don't
+ * pay more than 500", "agar 500 se upar na jaye") is not read as negating the action itself.
+ */
+export function actionClause(text: string) {
+  const clean = text.replace(/[’]/g, "'");
+  const marker = /\b(?:only if|if|as long as|so long as|provided(?: that)?|agar|jab tak)\b/i.exec(clean);
+  if (!marker) return clean;
+  const before = clean.slice(0, marker.index);
+  if (before.replace(/\b(?:but|and|only|please)\b|[,\s]/gi, "")) return before;
+  const rest = clean.slice(marker.index + marker[0].length);
+  const then = /,\s*(?:then\s+)?|\s(?:then|to|toh|tab)\s/i.exec(rest);
+  return then ? rest.slice(then.index + then[0].length) : "";
+}
+
+/** The action clause without politeness and joining words, ready for the deterministic parsers. */
+export function bareAction(clause: string) {
+  return clause.trim()
+    .replace(/(?:[\s,;]+|\b(?:but|and|only|please|pls|then|so)\b)+$/i, "")
+    .replace(/^(?:(?:fine|okay|ok|alright|actually|well|so|then|please|could you|can you|would you|will you|just)[,\s]+)+/i, "")
+    .trim();
+}

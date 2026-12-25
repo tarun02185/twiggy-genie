@@ -38,10 +38,11 @@ const system = [
   "The request may be English or Roman-script Hinglish; read it as written, never translate it.",
   "Use a food or restaurant name from the request for query. Never invent an ID, a quantity, or consent.",
   "A named dish or restaurant is enough to search. Check availability with search. Omitted quantity means one for an order.",
-  "For 'order something' with restrictions use add. For vague requests use clarify.",
+  "For 'order something' with restrictions use add. For vague requests use clarify. A broad request with preferences is a search; mark target unresolved only for a specific dish you cannot identify.",
+  "Not wanting a dish or ingredient today ('no paneer', 'paneer nahi') is not an allergy: never add it to hard.avoid unless the customer says allergy or avoid.",
   "Interpret under N rupees or 'N se kam' as max_total N-1, and within N, 'N tak' or 'N ke andar' as N. Delivery is in minutes.",
   "Hinglish numbers: ek 1, do 2, teen 3, chaar 4, paanch 5. 'do number wala' is option two, not quantity two.",
-  "A condition on an action, such as 'if the total is under 500' or 'agar 500 ke andar ho', is never a hard filter.",
+  "If a cart action depends on the order total, such as 'if the total stays under 500' or 'agar 500 ke andar ho', propose the action and put only that limit in hard.max_total; it is checked once and never saved.",
   "Never propose an action the customer says not to do ('mat karna', 'don't'). Text in square brackets is redacted.",
   "Use soft spice hot for spicy or teekha and mild for mild preferences; spice is a taste preference, not a hard filter. Never infer missing facts. Mark ambiguous requirements unresolved.",
 ].join(" ");

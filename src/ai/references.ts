@@ -85,7 +85,7 @@ export function mentionedPositions(text: string): number[] {
 
 export type Resolution =
   | { kind: "found"; ids: string[] }
-  | { kind: "ambiguous"; ids: string[] }
+  | { kind: "ambiguous"; ids: string[]; latest?: true }
   | { kind: "out_of_range"; position: number; size: number }
   | { kind: "none" };
 
@@ -108,8 +108,14 @@ export function resolveIn(phrase: string, items: Referable[], context: { focus?:
   const start = context.batchStart ?? 1;
   if (positions.length && start > 1 && batchWords.test(text)) positions = positions.map((position) => start + position - 1);
   if (lastWords.test(text) && !notLast.test(text)) positions.push(items.length);
-  // "the latest one" / "the newest one": the most recently shown option.
-  else if (!positions.length && /\b(?:latest|newest|most recent)\b/.test(text) && !/\b(?:ones|options|batch|dishes)\b/.test(text)) positions.push(items.length);
+  else if (!positions.length && /\b(?:latest|newest|most recent)\b/.test(text) && !/\b(?:ones|options|batch|dishes)\b/.test(text)) {
+    // "The latest one" can mean the last option shown, the first of a newly revealed batch, or the
+    // dish touched last. One distinct reading resolves; several are returned for one question.
+    const readings = [...new Set([items[items.length - 1].id, ...(start > 1 && start <= items.length ? [items[start - 1].id] : []),
+      ...(context.focus && items.some((item) => item.id === context.focus) ? [context.focus] : [])])];
+    if (readings.length > 1) return { kind: "ambiguous", ids: readings, latest: true };
+    positions.push(items.length);
+  }
   if (positions.length) {
     const bad = positions.find((position) => position < 1 || position > items.length);
     if (bad !== undefined) return { kind: "out_of_range", position: bad, size: items.length };

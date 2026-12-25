@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { discoveryConstraints } from "../../src/ai/discovery-input";
-import { contradictsNegation, englishCondition, hasCondition, quantityNegation } from "../../src/ai/guards";
+import { actionClause, checkedCondition, contradictsNegation, englishCondition, hasCondition, incrementCue, mentionsCount, quantityNegation } from "../../src/ai/guards";
 import { detectLocale, hindiCounts, hinglishCommand, hinglishFood } from "../../src/ai/hinglish";
 import { refinement } from "../../src/ai/language";
 import { minimizeForModel, nothingToInterpret } from "../../src/ai/minimize";
@@ -170,4 +170,71 @@ describe("model-bound minimization", () => {
     expect(nothingToInterpret(minimizeForModel("my name is Asha"))).toBe(true);
     expect(nothingToInterpret(minimizeForModel("Show dosa"))).toBe(false);
   });
+});
+
+describe("independent checks of a model-read condition", () => {
+  const strictWords = ["stays under", "is below", "less than", "se kam ho", "ke neeche rahe"];
+  const inclusiveWords = ["is within", "doesn't go over", "up to", "tak rahe", "cross na ho", "ke andar ho", "stays at or below", "comes to that or less", "is at most"];
+  const amounts = [99, 272, 500, 1_250, 2_000];
+  it("uses the stated amount, strict for below-style wording, never above what was said", () => {
+    for (const amount of amounts) {
+      for (const word of strictWords) {
+        const text = `make it two if the total ${word} ₹${amount.toLocaleString("en-IN")}`;
+        for (const proposed of [amount, amount - 1]) expect(checkedCondition(text, { max_total: proposed }), text).toEqual({ max_total: amount - 1 });
+      }
+      for (const word of inclusiveWords) {
+        const text = `do kar do agar total ${amount} ${word}`;
+        expect(checkedCondition(text, { max_total: amount }), text).toEqual({ max_total: amount });
+        // A stricter model reading is kept: the result is the smaller of the two.
+        expect(checkedCondition(text, { max_total: amount - 1 }), text).toEqual({ max_total: amount - 1 });
+      }
+    }
+  });
+  it("refuses limits the customer never wrote, other filters, and inverted conditions", () => {
+    for (const amount of amounts) {
+      const text = `make it two as long as the bill is within ${amount}`;
+      expect(checkedCondition(text, { max_total: amount + 50 })).toBeNull();
+      expect(checkedCondition(text, { max_total: amount * 10 })).toBeNull();
+      expect(checkedCondition(text, { max_total: amount, max_eta: 30 })).toBeNull();
+      expect(checkedCondition(text, {})).toBeNull();
+      expect(checkedCondition(`make it two unless the total is over ${amount}`, { max_total: amount })).toBeNull();
+      expect(checkedCondition(`teen kar do warna ${amount} se zyada ho jayega`, { max_total: amount })).toBeNull();
+    }
+  });
+  it("finds a stated quantity in digits, English or Hindi words, and tells increments from absolute quantities", () => {
+    const words: [string, number][] = [["2", 2], ["two", 2], ["do", 2], ["teen", 3], ["three", 3], ["chaar", 4], ["5", 5]];
+    for (const [word, value] of words) {
+      expect(mentionsCount(`please make it ${word} if under 500`, value), word).toBe(true);
+      expect(mentionsCount(`please make it ${word} if under 500`, value + 1), word).toBe(false);
+    }
+    for (const text of ["one more if the total stays under 500", "ek aur daal do agar 500 ke andar ho", "add another if within 400"]) expect(incrementCue(text), text).toBe(true);
+    for (const text of ["make it two if the total stays under 500", "teen kar do agar 500 tak ho"]) expect(incrementCue(text), text).toBe(false);
+  });
+});
+
+it("reads negation only in the action part of a conditional sentence", () => {
+  for (const [text, action] of [
+    ["make it two as long as I don't pay more than 500", "make it two "],
+    ["don't add it if the total goes over 500", "don't add it "],
+    ["if it doesn't go over 500, then make it two", "make it two"],
+    ["agar total 500 se upar na jaye to teen kar do", "teen kar do"],
+    ["one more please, but only if it stays under 400", "one more please, but "],
+  ] as const) {
+    expect(actionClause(text), text).toBe(action);
+    expect(quantityNegation(actionClause(text)), text).toBe(/don't/.test(action));
+  }
+});
+
+it("reads 'halka' as light, not milder, and a negated 'zyada teekha' as milder", () => {
+  for (const text of ["kuch halka sa chahiye", "halka khana dikhao", "raat ke liye halki si cheez"]) expect(refinement(text), text).toBeNull();
+  for (const text of ["zyada teekha nahi", "bahut teekha mat", "halka teekha chalega", "kam teekha wala"]) expect(refinement(text), text).toEqual({ kind: "less_spicy" });
+  for (const text of ["zyada teekha chahiye", "aur teekha"]) expect(refinement(text), text).toEqual({ kind: "spicier" });
+});
+
+it("never turns a negated spice wish into a spicy filter, in either language", () => {
+  for (const text of ["something light that isn't too spicy", "not too spicy please", "nothing spicy for dinner", "aren't very spicy ones",
+    "zyada teekha nahi chahiye", "bahut teekha mat dena", "teekha nahi", "halka teekha chalega"]) {
+    expect(discoveryConstraints(text).hard.min_spice, text).toBeUndefined();
+  }
+  for (const text of ["something spicy", "teekha wala dikhao", "masaledar chahiye"]) expect(discoveryConstraints(text).hard.min_spice, text).toBe(4);
 });

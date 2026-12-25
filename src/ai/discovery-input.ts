@@ -25,7 +25,8 @@ const restrictions: [RegExp, Allergen][] = [
 // Hinglish puts the restriction after the word: "moongfali nahi", "nuts se allergy hai".
 const hinglishAvoid = /\b((?:tree[ -])?[a-z]+)\s+(?:nahi|nahin|nhi|mat|ke bina|se allergy|se allergic|ki allergy|allergy)\b/gi;
 export const spicyWords = /\b(?:spicy|teekha|tikha|teekhi|tikhi|teekhe|masaledar|mirchi wala)\b/i;
-const milderWords = /\b(?:less|not|non)[ -]spicy\b|\b(?:kam|halka|thoda kam) (?:teekha|tikha|teekhi|spicy|mirch)\b/i;
+// Negation keeps its scope: "not too spicy", "isn't very spicy", "zyada teekha nahi" are milder, never spicy.
+const milderWords = /\b(?:less|not|non|isn'?t|aren'?t|never|nothing)(?:[ -](?:too|very|so|that|overly|really))?[ -]spicy\b|\b(?:kam|halka|halki|thoda kam) (?:teekha|tikha|teekhi|spicy|mirch)\b|\b(?:zyada|jyada|bahut|itna|jyaada) (?:teekha|tikha|teekhi|spicy)\s+(?:nahi|nahin|nhi|mat|na)\b|\bteekha (?:nahi|nahin|mat)\b/i;
 
 export function discoveryConstraints(text: string): { hard: Filters; clarify?: string } {
   const hard: Filters = {};

@@ -57,9 +57,25 @@ describe("stable displayed numbering", () => {
         }
       }
     });
-    it(`the latest, newest or last option is the most recently shown one (${shape.size})`, () => {
-      for (const phrase of ["add the latest one", "the newest one", "the most recent one", "the last one", "aakhri wala", "the last of the new ones"]) {
+    it(`"last" is the last option shown (${shape.size})`, () => {
+      for (const phrase of ["the last one", "aakhri wala", "the last of the new ones"]) {
         expect(resolveIn(phrase, items, { batchStart: shape.batchStart }), phrase).toEqual({ kind: "found", ids: [items.at(-1)!.id] });
+      }
+    });
+    it(`"latest" resolves only when one reading exists, otherwise lists each reading once (${shape.size}/${shape.batchStart})`, () => {
+      const focus = items[2].id;
+      for (const phrase of ["add the latest one", "the newest one", "the most recent one"]) {
+        const plain = resolveIn(phrase, items, { batchStart: shape.batchStart });
+        // After a revealed batch, the last option and the first new option are both readings.
+        expect(plain, phrase).toEqual(shape.batchStart > 1
+          ? { kind: "ambiguous", latest: true, ids: [items.at(-1)!.id, items[shape.batchStart - 1].id] }
+          : { kind: "found", ids: [items.at(-1)!.id] });
+        // A dish touched last is another reading, never silently preferred.
+        const touched = resolveIn(phrase, items, { batchStart: shape.batchStart, focus });
+        expect(touched.kind, phrase).toBe("ambiguous");
+        expect((touched as { ids: string[] }).ids).toEqual([...new Set([items.at(-1)!.id, ...(shape.batchStart > 1 ? [items[shape.batchStart - 1].id] : []), focus])]);
+        // A focus that is itself the last option adds no new reading.
+        expect(resolveIn(phrase, items, { focus: items.at(-1)!.id })).toEqual({ kind: "found", ids: [items.at(-1)!.id] });
       }
     });
     it(`positions beyond the list are reported, never clamped (${shape.size})`, () => {

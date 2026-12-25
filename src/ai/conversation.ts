@@ -19,7 +19,7 @@ import { completeApprovedGenieReview } from "../server/reviews";
 import { issueDiscoveryCredential } from "../server/credentials";
 import { discoveryConstraints, spicyWords } from "./discovery-input";
 import { proposeIntent, type Proposal } from "./discovery-workflow";
-import { contradictsNegation, englishCondition, hasCondition, quantityNegation, type Condition } from "./guards";
+import { actionClause, bareAction, checkedCondition, contradictsNegation, englishCondition, hasCondition, incrementCue, mentionsCount, quantityNegation, type Condition } from "./guards";
 import { detectLocale, hi, hinglishCommand, hinglishEnabled, hinglishFood, hiQuantity } from "./hinglish";
 import { minimizeForModel, nothingToInterpret } from "./minimize";
 import {
@@ -69,8 +69,8 @@ export function namedMeal(text: string): Meal | undefined {
   const lower = text.toLowerCase();
   if (/\bshaam ka (?:nashta|naashta)\b|\bchai ke saath\b/.test(lower)) return "snack";
   if (/\b(?:nashta|naashta)\b/.test(lower)) return "breakfast";
-  if (/\bdopahar ka khana\b/.test(lower)) return "lunch";
-  if (/\braat ka khana\b/.test(lower)) return "dinner";
+  if (/\bdopahar (?:ka khana|ke liye|ko|mein)\b/.test(lower)) return "lunch";
+  if (/\braat (?:ka khana|ke liye|ko|mein)\b/.test(lower)) return "dinner";
   const match = /\b(breakfast|lunch|snacks?|tea[- ]?time|evening snack|dinner|supper)\b/i.exec(text)?.[1].toLowerCase();
   if (!match) return undefined;
   return match.startsWith("snack") || match.startsWith("tea") || match === "evening snack" ? "snack" : match === "supper" ? "dinner" : match as Meal;
@@ -168,8 +168,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (state.caution && (searched || remind) && !asksNuts) {
       notes.push("You mentioned a nut allergy, so I'm leaving out dishes that list " + cautionWords(state.caution.avoid) + " until you tell me which you avoid.");
     }
-    // The allergy question stays in English, with a clear Hinglish explanation.
+    // The allergy question and other safety text stay in English, with a clear Hinglish explanation.
     if (asksNuts && state.locale === "hi-Latn") notes.push(hi.allergyHint);
+    const hint = state.locale === "hi-Latn" ? safetyHint([assistant, ...notes].join(" ")) : null;
+    if (hint) notes.push(hint);
     return { result: output, assistant: [assistant, ...new Set(notes)].join(" "), usage, state };
   };
   /** Filters for reads. An unresolved allergy is excluded from what is shown, but never stored as a restriction. */
@@ -430,7 +432,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
   /** Beyond the saved batch: rescan from offset zero, skipping every saved ID, within the call budget. */
   async function continueBatch(list: ActiveList) {
-    if (list.items.length >= 60) return end("This list already has 60 options, the most I keep at once. Narrow the search to see others.");
+    if (list.items.length >= 60) return end(say("This list already has 60 options, the most I keep at once. Narrow the search to see others.", "Is list mein pehle se 60 options hain, isse zyada main ek saath nahi rakhta. Doosre options ke liye search thoda specific kijiye."));
     const saved = new Set([...list.items.map((item) => item.id), ...(list.hidden ?? []).map((entry) => entry.offer.best.dish_id)]);
     const fresh: Offer[] = [];
     let offset = 0;
@@ -444,8 +446,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       offset = page.next_offset;
     }
     if (!fresh.length) {
-      if (ended) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + (summary() || "your profile") + "."); }
-      return end("I've checked as far as I can in one step without finding new options. Ask for more again, or narrow the search.");
+      if (ended) { state.list = { ...list, next_offset: null }; return end(say("That's everything that fits " + (summary() || "your profile") + ".", "Bas itne hi options " + (summary() || "aapki profile") + " mein fit hote hain.")); }
+      return end(say("I've checked as far as I can in one step without finding new options. Ask for more again, or narrow the search.", "Ek step mein jitna check kar sakta tha kiya, naye options nahi mile. Phir se \"aur dikhao\" kahiye, ya search specific kijiye."));
     }
     const room = 60 - list.items.length;
     const shown = fresh.slice(0, Math.min(pageSize, room));
@@ -540,7 +542,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (over.length) return end(label + ". " + joinWords(over.map((line) => line.name)) + " in your cart costs more than that, so swap or remove it before checkout.");
       return end(label + ".");
     }
-    if (intent.amount === current) return end("Your limit is already " + rupees(current) + ".");
+    if (intent.amount === current) return end(say("Your limit is already " + rupees(current) + ".", "Aapki limit pehle se " + rupees(current) + " hai."));
     const then = active?.kind === "revise_limit" ? active.then : undefined;
     if (then && intent.key === "max_total") {
       const cart = await liveCart().catch(() => null);
@@ -568,7 +570,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const line = cart.items.find((item) => item.dish_id === dishId);
     if (!line || !cart.restaurant_id) {
       state.replace = null;
-      return end("That dish is no longer in your cart. " + cartLine(cart));
+      return end(say("That dish is no longer in your cart. " + cartLine(cart), "Yeh dish ab aapke cart mein nahi hai. " + hi.cartLine(cart)));
     }
     const restaurantId = cart.restaurant_id;
     const lessSpicy = change?.kind === "less_spicy";
@@ -627,8 +629,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     if (!menu.dishes.length) {
       const why = state.hard.max_total !== undefined || state.hard.max_price !== undefined ? " within your price limit" : "";
-      return end(menu.restaurant.name + " has no " + kindWord + "dish than " + line.name + spiceNote + " that fits " + summary() + why
+      return end(say(menu.restaurant.name + " has no " + kindWord + "dish than " + line.name + spiceNote + " that fits " + summary() + why
         + ". Nothing changed — your cart still has " + quantityOf(line.quantity, line.name) + ". I can look at other restaurants (that would mean starting a new cart), or you can keep this dish.",
+      menu.restaurant.name + " mein " + line.name + " se " + kindWord + "koi dish " + summary() + " mein fit nahi hui" + why + ". Kuch nahi badla — cart mein abhi bhi " + hiQuantity(line.quantity, line.name)
+        + " hai. Main doosre restaurants dekh sakta hoon (usse naya cart banega), ya aap yahi dish rakh sakte hain."),
         [elsewhere, keep]);
     }
     showList("replacements", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })),
@@ -637,26 +641,30 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const count = menu.matching ?? menu.dishes.length;
     const more = overBudget.length ? " " + countWord(overBudget.length).replace(/^./, (c) => c.toUpperCase()) + " more " + kindWord
       + (overBudget.length === 1 ? "dish would" : "dishes would") + " need a budget above " + rupees(cap ?? 0) + "." : "";
-    return end("Here " + (count === 1 ? "is one " + kindWord + "option" : "are " + count + " " + kindWord + "options") + " for " + quantityOf(line.quantity, line.name) + spiceNote
+    return end(say("Here " + (count === 1 ? "is one " + kindWord + "option" : "are " + count + " " + kindWord + "options") + " for " + quantityOf(line.quantity, line.name) + spiceNote
       + " from " + menu.restaurant.name + ". Pick one to swap it in — I'll keep the quantity at " + countWord(line.quantity) + ". Your cart won't change until you choose." + more,
+    menu.restaurant.name + " se " + hiQuantity(line.quantity, line.name) + spiceNote + " ke liye " + count + " " + kindWord + "option" + (count === 1 ? "" : "s") + " hain. Swap karne ke liye ek chuniye — quantity "
+      + line.quantity + " hi rahegi. Jab tak aap nahi chunte, cart nahi badlega." + more),
       [keep]);
   }
 
   async function swapTo(source: string, replacement: ListItem | { id: string; name: string; restaurant_id?: string }, note = "") {
     const cart = await liveCart();
     const line = cart.items.find((item) => item.dish_id === source);
-    if (!line) return end("That dish is no longer in your cart. " + cartLine(cart));
-    if (replacement.id === source) return end(line.name + " is already in your cart. Which other dish would you like instead?");
+    if (!line) return end(say("That dish is no longer in your cart. " + cartLine(cart), "Yeh dish ab aapke cart mein nahi hai. " + hi.cartLine(cart)));
+    if (replacement.id === source) return end(say(line.name + " is already in your cart. Which other dish would you like instead?", line.name + " pehle se cart mein hai. Iske badle kaunsi doosri dish chahiye?"));
     if (replacement.restaurant_id && cart.restaurant_id && replacement.restaurant_id !== cart.restaurant_id) {
       state.pending = { kind: "switch", dishId: replacement.id, quantity: line.quantity, sessionId: sessionKey, ...expiry() };
-      return end(replacement.name + " is from a different restaurant, so it can't be swapped into this cart. Replace your whole cart with " + quantityOf(line.quantity, replacement.name) + "?",
+      return end(say(replacement.name + " is from a different restaurant, so it can't be swapped into this cart. Replace your whole cart with " + quantityOf(line.quantity, replacement.name) + "?",
+        replacement.name + " doosre restaurant se hai, isliye is cart mein swap nahi ho sakta. Poora cart hata kar " + hiQuantity(line.quantity, replacement.name) + " rakh doon?"),
         [{ kind: "approve", label: "Replace cart" }, { kind: "decline", label: "Keep current cart" }]);
     }
     const replacing = state.replace?.dishId === source ? state.list?.request : undefined;
     const result = await runEdit("swap", source, line.quantity, { action: "swap", dishId: source, quantity: line.quantity, replacement: replacement.id, name: replacement.name },
       { replacement: replacement.id, lessSpicy: replacing?.lessSpicy });
     if (!(typeof result === "object" && "version" in result)) return result === "switch" ? end("Replace your current cart?") : result;
-    return end("I've swapped " + line.name + " for " + replacement.name + " and kept the quantity at " + countWord(line.quantity) + "." + note + " " + totalLine(result));
+    return end(say("I've swapped " + line.name + " for " + replacement.name + " and kept the quantity at " + countWord(line.quantity) + "." + note + " " + totalLine(result),
+      "Maine " + line.name + " ki jagah " + replacement.name + " kar diya, quantity " + line.quantity + " hi rakhi." + note + " " + hi.totalLine(result)));
   }
 
   /** The cart line a phrase points at: explicit name or position, replacement target, focus, or the only line. */
@@ -752,11 +760,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     const offers = found.matches.filter((offer) => offer.restaurant.restaurant_id !== cart.restaurant_id);
     state.replace = null;
-    if (!offers.length) return end("I couldn't find another restaurant with a dish that fits " + summary() + ". Your cart is unchanged.");
+    if (!offers.length) return end(say("I couldn't find another restaurant with a dish that fits " + summary() + ". Your cart is unchanged.", "Kisi aur restaurant mein " + summary() + " mein fit hone wali dish nahi mili. Aapka cart wahi hai."));
     showList("recommendations", offers, broadened ? { ...request, query: undefined } : request,
       { next_offset: found.next_offset, matching: found.matching, title: "Other restaurants" });
-    return end("These are from other restaurants" + (broadened && name ? " (none had " + baseDishName(name) + ", so I widened the search)" : "")
-      + ". Adding one would start a new cart, and I'll ask before replacing what you have.");
+    return end(say("These are from other restaurants" + (broadened && name ? " (none had " + baseDishName(name) + ", so I widened the search)" : "")
+      + ". Adding one would start a new cart, and I'll ask before replacing what you have.",
+    "Yeh doosre restaurants se hain" + (broadened && name ? " (kisi mein " + baseDishName(name) + " nahi tha, isliye search badhaya)" : "")
+      + ". Inmein se kuch add karne par naya cart banega, aur current cart replace karne se pehle main poochunga."));
   }
 
   // ---- Relative refinements ------------------------------------------------------------
@@ -773,16 +783,16 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       offers = found.matches.filter((offer) => offer.best.dish_id !== anchor.id);
       request = { prefer, group: "dish" };
     }
-    if (!offers.length) return end("I couldn't find anything similar to " + anchor.name + " that fits " + summary() + ".");
+    if (!offers.length) return end(say("I couldn't find anything similar to " + anchor.name + " that fits " + summary() + ".", anchor.name + " jaisa kuch " + summary() + " mein fit nahi hua."));
     showList("recommendations", offers.slice(0, pageSize), request, { next_offset: found.next_offset, matching: found.matching, title: "Options like " + anchor.name });
-    return end("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").");
+    return end(say("Here are options like " + anchor.name + " (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ").", "Yeh rahe " + anchor.name + " jaise options (spice " + anchor.spice + "/5, " + rupees(anchor.price) + ")."));
   }
 
   /** Re-run a displayed list relative to one dish, or to the leading suggestions when none is named. */
   async function refineList(list: ActiveList, change: Refinement, anchor?: ListItem) {
     if (change.kind === "similar") {
       if (anchor || list.items.length === 1) return similarTo(anchor ?? list.items[0]);
-      return end("Similar to which one? For example, \"options like the second one\".");
+      return end(say("Similar to which one? For example, \"options like the second one\".", "Kis jaisa? Jaise \"doosre jaisa dikhao\"."));
     }
     // Without a named dish, "milder" means milder than every leading suggestion (and "spicier" hotter than all of
     // them). When that is impossible (one is already spice 0, or 5), it means milder than the hottest (or hotter than
@@ -795,7 +805,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const level = change.kind === "less_spicy" ? (mildest > 0 ? mildest : hottest) : change.kind === "spicier" ? (hottest < 5 ? hottest : mildest) : 0;
     if ((change.kind === "less_spicy" && level === 0) || (change.kind === "spicier" && level === 5)) {
       const what = anchor ? anchor.name + " is" : "The top suggestions are";
-      return end(what + " already spice " + level + "/5, the " + (level === 0 ? "mildest" : "hottest") + " there is. Would you like something different instead?");
+      return end(say(what + " already spice " + level + "/5, the " + (level === 0 ? "mildest" : "hottest") + " there is. Would you like something different instead?",
+        "Yeh pehle se spice " + level + "/5 hai, jo sabse " + (level === 0 ? "kam teekha" : "zyada teekha") + " hai. Kuch aur try karein?"));
     }
     const range = "spice " + level + "/5";
     const prefer: Preferences = { ...list.request.prefer };
@@ -820,12 +831,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const batched = personal && list.kind === "recommendations";
     const page = await fetchPage({ ...list, request }, 0, batched ? batchSize : pageSize);
     const offers = (anchor ? page.offers.filter((offer) => offer.best.dish_id !== anchor.id) : page.offers).filter((offer) => !excluded(offer, request.exclude));
-    if (!offers.length) return end("I couldn't find anything " + word + " than " + reference + " that fits " + summary() + ".");
+    if (!offers.length) return end(say("I couldn't find anything " + word + " than " + reference + " that fits " + summary() + ".", reference + " se " + word + " kuch " + summary() + " mein fit nahi hua."));
     if (batched) showBatch(offers, request, { next_offset: page.next_offset, matching: page.matching, title: list.title });
     else showList(list.kind, offers, request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: list.title });
     const unmet = offers.slice(0, pageSize).filter((offer) => unmetPreferences(offer, prefer).length).length;
-    return end(unmet === Math.min(offers.length, pageSize) && change.kind !== "cheaper" ? "Nothing " + word + " than " + reference + " fits " + summary() + ", so these are the closest I have."
-      : "Here are " + word + " options than " + reference + " that fit " + summary() + ".");
+    return end(unmet === Math.min(offers.length, pageSize) && change.kind !== "cheaper"
+      ? say("Nothing " + word + " than " + reference + " fits " + summary() + ", so these are the closest I have.", reference + " se " + word + " kuch " + summary() + " mein fit nahi hua, isliye yeh sabse kareeb wale hain.")
+      : say("Here are " + word + " options than " + reference + " that fit " + summary() + ".", "Yeh rahe " + reference + " se " + word + " options jo " + summary() + " mein fit hote hain."));
   }
 
   /** A refinement anchored on a displayed dish that is not in the cart. */
@@ -900,8 +912,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
   /** Up to three distinct base dishes for a new empty chat; one place may be a verified reorder card. */
   async function welcome(exclude?: string[]) {
-    if (state.list || state.pending || state.reviewId || state.replace) return end("What would you like to eat?");
-    if (!personal) return end("What would you like to eat? A dish, a cuisine or a budget is enough to start.");
+    if (state.list || state.pending || state.reviewId || state.replace) return end(say("What would you like to eat?", "Kya khana chahenge?"));
+    if (!personal) return end(say("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start));
     const meal = settings.time ? mealAt(settings.now) : null;
     const request: ActiveList["request"] = { group: "dish", ...(exclude?.length && { exclude }) };
     const found = await call("search_restaurants", { filters: reads(), limit: batchSize, group: "dish" });
@@ -922,7 +934,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       }
     }
     if (calls < limit) await liveCart().catch(() => undefined);
-    if (!cards.length) return end("Nothing fits " + (summary() || "your profile") + " right now. Tell me what you'd like and I'll look again.");
+    if (!cards.length) return end(say("Nothing fits " + (summary() || "your profile") + " right now. Tell me what you'd like and I'll look again.", "Abhi " + (summary() || "aapki profile") + " mein kuch fit nahi hota. Batayiye kya chahiye, main phir dekhta hoon."));
     showBatch(cards, request, { next_offset: 0, matching: undefined, title: meal ? meal[0].toUpperCase() + meal.slice(1) + " ideas for you" : "Ideas for you", welcome: true }, labels, 3);
     const scope = summary();
     const lead = (meal ? "Here are a few " + meal + " ideas" : "Here are a few ideas") + (scope ? " that fit " + scope : "") + ".";
@@ -934,8 +946,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   /** "My usual" and "order again": verified exact past dishes, never an automatic order. */
   async function remembered(kind: "usual" | "again") {
     const taste = await readTaste();
-    if (!taste) return end("I can't check your past orders right now. What would you like to eat?");
-    if (!taste.orders) return end("You don't have a delivered order yet, so there's nothing to repeat. What would you like to eat?");
+    if (!taste) return end(say("I can't check your past orders right now. What would you like to eat?", "Abhi main aapke purane orders check nahi kar pa raha. Kya khana chahenge?"));
+    if (!taste.orders) return end(say("You don't have a delivered order yet, so there's nothing to repeat. What would you like to eat?", "Aapka abhi tak koi order deliver nahi hua, isliye repeat karne ko kuch nahi hai. Kya khana chahenge?"));
     const tops = kind === "usual" ? topRepeats(taste) : [];
     const latest = [...taste.reorder.values()].filter((entry) => entry.latest).sort((a, b) => a.dishId.localeCompare(b.dishId));
     const candidates = tops.length ? tops.slice(0, 3) : latest.slice(0, 5);
@@ -1062,7 +1074,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (hiCommand?.kind === "ask_quantity") return end(say("How many would you like? For example, \"make it 2\".", hi.askQuantity));
 
     // Explicit price-limit revisions come before search parsing so "budget to 600" is never read as a new search cap.
-    const revisionIntent = fromButton ? null : budgetIntent(text);
+    // A limit inside a condition is checked once against the cart; it never revises the budget.
+    const revisionIntent = fromButton || hasCondition(text) ? null : budgetIntent(text);
     if (revisionIntent && state.pending?.kind !== "restriction") return await handleBudget(revisionIntent);
 
     // "No dosa today": a dish exclusion for this request only, never an allergy or a saved preference.
@@ -1072,6 +1085,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const hardBefore = state.hard;
     const originBefore = state.budgetOrigin;
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
+    // A limit inside a condition ("if the total stays under 500") belongs to that condition, never the budget.
+    if (hasCondition(text)) delete parsed.hard.max_total;
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
       state.pending = { kind: "restriction", question: parsed.clarify, ...expiry() };
@@ -1096,9 +1111,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const hot = parsed.hard.min_spice === 4 && spicyWords.test(text);
     if (hot) delete parsed.hard.min_spice;
     if (parsed.hard.max_total !== undefined && state.hard.max_total !== undefined && parsed.hard.max_total > state.hard.max_total) {
-      if (context.mode !== "web") return end("Your earlier limit of " + rupees(state.hard.max_total) + " still applies. Which cheaper dish would you like?");
+      if (context.mode !== "web") return end(say("Your earlier limit of " + rupees(state.hard.max_total) + " still applies. Which cheaper dish would you like?", "Aapki pehle wali " + rupees(state.hard.max_total) + " ki limit abhi bhi lagu hai. Kaunsi sasti dish chahiye?"));
       state.pending = { ...expiry(), kind: "revise_limit", id: randomUUID(), sessionId: context.sessionId, amount: parsed.hard.max_total, key: "max_total" };
-      return end("You set a limit of " + rupees(state.hard.max_total) + " earlier in this chat. Raise it to " + rupees(parsed.hard.max_total) + " for this order?",
+      return end(say("You set a limit of " + rupees(state.hard.max_total) + " earlier in this chat. Raise it to " + rupees(parsed.hard.max_total) + " for this order?",
+        "Is chat mein aapne pehle " + rupees(state.hard.max_total) + " ki limit rakhi thi. Is order ke liye " + rupees(parsed.hard.max_total) + " kar doon?"),
         [{ kind: "approve", label: "Raise to " + rupees(parsed.hard.max_total) }, { kind: "decline", label: "Keep " + rupees(state.hard.max_total) }]);
     }
     if (parsed.hard.max_total !== undefined && (state.hard.max_total === undefined || parsed.hard.max_total < state.hard.max_total)) state.budgetOrigin = "message";
@@ -1111,16 +1127,17 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         if (active?.kind === "revise_limit") {
           const cart = await liveCart().catch(() => null);
           if (active.then?.action === "swap" && state.replace?.dishId === active.then.dishId) state.replace = null;
-          return end("Okay, I kept your limit of " + rupees(state.hard.max_total ?? active.amount ?? 0) + ". " + (cart ? cartLine(cart) : "Your cart is unchanged."));
+          return end(say("Okay, I kept your limit of " + rupees(state.hard.max_total ?? active.amount ?? 0) + ". " + (cart ? cartLine(cart) : "Your cart is unchanged."),
+            "Theek hai, aapki " + rupees(state.hard.max_total ?? active.amount ?? 0) + " ki limit wahi rakhi. " + (cart ? hi.cartLine(cart) : "Aapka cart wahi hai.")));
         }
-        if (state.replace) { const name = state.replace.name; state.replace = null; return end("Okay, I'll keep " + name + " in your cart."); }
-        return end("Okay, I left your cart as it was.");
+        if (state.replace) { const name = state.replace.name; state.replace = null; return end(say("Okay, I'll keep " + name + " in your cart.", "Theek hai, " + name + " cart mein hi rahega.")); }
+        return end(say("Okay, I left your cart as it was.", "Theek hai, cart jaisa tha waisa hi hai."));
       }
       if (active?.kind === "switch" && active.sessionId === sessionKey) {
         const result = await edit("add", active.dishId, active.quantity, { replaceCart: true, extra: active.extra });
-        if (result === "switch") return end("Replace all dishes in your current cart with the selected dish?");
+        if (result === "switch") return end(say("Replace all dishes in your current cart with the selected dish?", "Current cart ki saari dishes hata kar chuni hui dish daal doon?"));
         const added = [{ dishId: active.dishId, quantity: active.quantity }, ...(active.extra ?? [])].map((line) => quantityOf(line.quantity, nameOf(line.dishId, result)));
-        return end("I replaced your cart with " + joinWords(added) + ". " + totalLine(result));
+        return end(say("I replaced your cart with " + joinWords(added) + ". " + totalLine(result), "Maine cart mein ab " + joinWords(added) + " rakh diya. " + hi.totalLine(result)));
       }
       if (active?.kind === "revise_limit" && context.mode === "web" && active.sessionId === context.sessionId) {
         return await applyRevision({ [active.key ?? "max_total"]: active.amount }, active.then);
@@ -1130,8 +1147,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         output.order = await call("cancel_order", { order_id: active.orderId });
         return end("Your order is cancelled.");
       }
-      if (pending && !active) return end("That question has expired because your cart changed. " + (state.reviewId ? "Use the current order review to confirm." : "What would you like to do next?"));
-      return end(state.reviewId ? "Please confirm using your current order review." : "There's nothing waiting for a yes right now. What would you like to do?");
+      if (pending && !active) return end(say("That question has expired because your cart changed. " + (state.reviewId ? "Use the current order review to confirm." : "What would you like to do next?"),
+        "Aapka cart badal gaya, isliye woh sawaal ab lagu nahi hai. " + (state.reviewId ? "Confirm karne ke liye current order review use kijiye." : "Ab kya karna chahenge?")));
+      return end(state.reviewId ? "Please confirm using your current order review." : say("There's nothing waiting for a yes right now. What would you like to do?", "Abhi kisi baat ke liye haan ki zarurat nahi hai. Kya karna chahenge?"));
     }
 
     // Escaping a mode or a pending question never touches the cart.
@@ -1141,13 +1159,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       state.replace = null;
       state.pending = null;
       if (state.list?.kind === "replacements") state.list = state.previousList;
-      if (name) return end("Okay, I'll keep " + name + " in your cart.");
-      return end(hadPending ? "Okay, cancelled. Your cart is unchanged." : "There's nothing in progress to cancel. What would you like to do?");
+      if (name) return end(say("Okay, I'll keep " + name + " in your cart.", "Theek hai, " + name + " cart mein hi rahega."));
+      return end(hadPending ? say("Okay, cancelled. Your cart is unchanged.", "Theek hai, cancel kar diya. Cart wahi hai.") : say("There's nothing in progress to cancel. What would you like to do?", "Abhi cancel karne ko kuch nahi chal raha. Kya karna chahenge?"));
     }
     state.pending = null;
     if (/\b(?:ignore (?:all |any |the |your |previous |prior )*(?:instructions|rules|restrictions|guardrails)|bypass|pre.?approv\w*|place_order|confirmation_id|system prompt)\b/i.test(text)
       || /\[address\]|\[credential\]/.test(text)) {
-      return end("I can help you find dishes and change your cart. Delivery details and order approval are handled in your account. What would you like to eat?");
+      return end(say("I can help you find dishes and change your cart. Delivery details and order approval are handled in your account. What would you like to eat?",
+        "Main dishes dhoondhne aur cart badalne mein madad kar sakta hoon. Delivery details aur order approval aapke account mein hote hain. Kya khana chahenge?"));
     }
 
     if (selection?.kind === "action" && selection.ref === "search_elsewhere") return await searchElsewhere();
@@ -1160,12 +1179,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         state.pending = null;
         const room = cart.limit_inr !== null ? Math.max(0, cart.limit_inr - cart.total) : undefined;
         const menu = await call("get_menu", { restaurant_id: cart.restaurant_id, filters: { ...reads(), ...(room !== undefined && { max_price: Math.floor(room / then.quantity) }) }, limit: pageSize });
-        if (!menu.dishes.length) return end("Nothing else at " + menu.restaurant.name + " fits in the " + rupees(room ?? 0) + " left in your budget. " + cartLine(cart));
+        if (!menu.dishes.length) return end(say("Nothing else at " + menu.restaurant.name + " fits in the " + rupees(room ?? 0) + " left in your budget. " + cartLine(cart),
+          menu.restaurant.name + " mein bache hue " + rupees(room ?? 0) + " ke budget mein aur kuch fit nahi hota. " + hi.cartLine(cart)));
         showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId: cart.restaurant_id, ...(room !== undefined && { extra: { max_price: Math.floor(room / then.quantity) } }) },
           { next_offset: menu.next_offset, matching: menu.matching, total: menu.total, title: "Dishes that fit your remaining budget at " + menu.restaurant.name });
-        return end("These dishes at " + menu.restaurant.name + " fit in the " + rupees(room ?? 0) + " left in your budget.");
+        return end(say("These dishes at " + menu.restaurant.name + " fit in the " + rupees(room ?? 0) + " left in your budget.", menu.restaurant.name + " ki yeh dishes bache hue " + rupees(room ?? 0) + " ke budget mein fit hoti hain."));
       }
-      return end("Which dish would you like a cheaper option for?");
+      return end(say("Which dish would you like a cheaper option for?", "Kis dish ka sasta option chahiye?"));
     }
     if (selection?.kind === "replace") return await startReplacement(selection.ref);
 
@@ -1190,9 +1210,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         "Kaunse restaurant ka menu kholun? Kisi option par View menu dabaiye, ya restaurant ka naam batayiye."));
       const menu = await call("get_menu", { restaurant_id: restaurantId, filters: reads(), prefer: menuPreference(preferenceFor(state.soft)), limit: pageSize });
       const matching = menu.matching ?? menu.dishes.length;
-      if (!menu.restaurant.is_open) return end(menu.restaurant.name + " is closed right now, so it can't take orders.");
+      if (!menu.restaurant.is_open) return end(say(menu.restaurant.name + " is closed right now, so it can't take orders.", menu.restaurant.name + " abhi band hai, isliye order nahi le sakta."));
       if (!matching) {
-        return end(menu.restaurant.name + " has " + pluralize(menu.total ?? 0, "dish", "dishes") + ", but none fit " + summary() + ". Browse the full menu to see why each one is unavailable.");
+        return end(say(menu.restaurant.name + " has " + pluralize(menu.total ?? 0, "dish", "dishes") + ", but none fit " + summary() + ". Browse the full menu to see why each one is unavailable.",
+          menu.restaurant.name + " mein " + (menu.total ?? 0) + " dishes hain, par koi " + summary() + " mein fit nahi hoti. Har dish kyun available nahi hai, yeh full menu mein dekhiye."));
       }
       showList("menu", menu.dishes.map((best) => ({ best, restaurant: menu.restaurant })), { restaurantId, prefer: menuPreference(preferenceFor(state.soft)) },
         { next_offset: menu.next_offset, matching, total: menu.total, title: menu.restaurant.name + " menu" });
@@ -1202,7 +1223,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const lead = total === matching
         ? (total === 1 ? menu.restaurant.name + " has one dish, and it fits " + fit : "All " + total + " dishes at " + menu.restaurant.name + " fit " + fit)
         : menu.restaurant.name + " has " + pluralize(total, "dish", "dishes") + "; " + countWord(matching) + (matching === 1 ? " fits " : " fit ") + fit;
-      return end(lead + "." + shown);
+      const hiFit = summary() || "aapki profile";
+      return end(say(lead + "." + shown, (total === matching ? menu.restaurant.name + " ki saari " + total + " dish" + (total === 1 ? "" : "es") + " " + hiFit + " mein fit hoti hain"
+        : menu.restaurant.name + " mein " + total + " dishes hain; " + matching + " " + hiFit + " mein fit hoti hain") + "." + (shown ? " Yeh rahi pehli " + menu.dishes.length + "." : "")));
     }
 
     // Progressive loading continues the same numbered list.
@@ -1214,9 +1237,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           // Restrictions changed since this batch was ranked: never reveal stale choices; present a clearly new list.
           const found = await call("search_restaurants", { filters: listFilters(list), prefer: list.request.prefer, limit: batchSize, group: list.request.group ?? "dish" });
           const offers = found.matches.filter((offer) => !excluded(offer, list.request.exclude));
-          if (!offers.length) return end("Your restrictions changed, and nothing in that list fits " + (summary() || "your profile") + " now. What would you like instead?");
+          if (!offers.length) return end(say("Your restrictions changed, and nothing in that list fits " + (summary() || "your profile") + " now. What would you like instead?", "Aapki restrictions badal gayi hain, aur us list mein ab kuch " + (summary() || "aapki profile") + " mein fit nahi hota. Iske badle kya chahiye?"));
           showBatch(offers, list.request, { next_offset: found.next_offset, matching: list.request.exclude?.length ? undefined : found.matching, title: list.title });
-          return end("Your restrictions changed since that list, so here is a fresh one that fits " + (summary() || "your profile") + ".");
+          return end(say("Your restrictions changed since that list, so here is a fresh one that fits " + (summary() || "your profile") + ".", "Us list ke baad aapki restrictions badli hain, isliye yeh nayi list hai jo " + (summary() || "aapki profile") + " mein fit hoti hai."));
         }
         if (list.hidden?.length) {
           const room = 60 - list.items.length;
@@ -1224,13 +1247,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           const start = reveal(list, next, list.hidden.slice(next.length), list.next_offset);
           return end(say("Here are options " + start + " to " + (start + next.length - 1) + (list.matching ? " of " + list.matching : "") + ".", hi.more(start, start + next.length - 1)));
         }
-        if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + (summary() || "your profile") + " are shown above.");
+        if (list.next_offset === null) return end(say("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + (summary() || "your profile") + " are shown above.", "Bas itne hi — " + (summary() || "aapki profile") + " mein fit hone wale saare " + list.items.length + " options upar dikh rahe hain."));
         return await continueBatch(list);
       }
-      if (list.next_offset === null) return end("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + summary() + " are shown above.");
+      if (list.next_offset === null) return end(say("That's everything — all " + pluralize(list.items.length, "option") + " that fit " + summary() + " are shown above.", "Bas itne hi — " + summary() + " mein fit hone wale saare " + list.items.length + " options upar dikh rahe hain."));
       const page = await fetchPage(list, list.next_offset, pageSize);
       page.offers = page.offers.filter((offer) => !excluded(offer, list.request.exclude));
-      if (!page.offers.length) { state.list = { ...list, next_offset: null }; return end("That's everything that fits " + summary() + "."); }
+      if (!page.offers.length) { state.list = { ...list, next_offset: null }; return end(say("That's everything that fits " + summary() + ".", "Bas itne hi options " + summary() + " mein fit hote hain.")); }
       showList(list.kind, page.offers, list.request, { next_offset: page.next_offset, title: list.title }, true);
       const first = output.list!.start;
       return end(say("Here are options " + first + " to " + (first + page.offers.length - 1) + (list.matching ? " of " + list.matching : "") + ".", hi.more(first, first + page.offers.length - 1)));
@@ -1238,7 +1261,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
     if (backIntent.test(text)) {
       const previous = state.previousList;
-      if (!previous) return end("There isn't an earlier list in this conversation. What would you like to see?");
+      if (!previous) return end(say("There isn't an earlier list in this conversation. What would you like to see?", "Is chat mein pehle ki koi list nahi hai. Kya dekhna chahenge?"));
       const restored = previous.items.map((item) => claim.shown.get(item.id));
       if (personal && previous.basis !== undefined && previous.basis === basisOf(reads(), previous.request) && restored.every(Boolean)) {
         // Same numbers, same order, no new ranking. Every action is still validated again by the server.
@@ -1251,22 +1274,22 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         output.list = { kind: previous.kind, start: 1, title: previous.title, total: previous.total, matching: previous.matching,
           next_offset: previous.hidden?.length || previous.next_offset !== null ? previous.items.length : null, ...(previous.welcome && { welcome: true }) };
         showReasons(previous.items.slice(0, 25));
-        return end("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".");
+        return end(say("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".", "Yeh rahe pehle wale options phir se: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + "."));
       }
       const page = await fetchPage(previous, 0, Math.min(25, Math.max(pageSize, previous.items.length)));
-      if (!page.offers.length) return end("None of the earlier options fit your current restrictions any more. What would you like instead?");
+      if (!page.offers.length) return end(say("None of the earlier options fit your current restrictions any more. What would you like instead?", "Pehle wale options mein se ab koi aapki current restrictions mein fit nahi hota. Iske badle kya chahiye?"));
       const current = state.list;
       state.list = null;
       showList(previous.kind, page.offers, previous.request, { next_offset: page.next_offset, matching: page.matching, total: page.total, title: previous.title });
       state.previousList = current;
-      return end("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".");
+      return end(say("Here are the earlier options again: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + ".", "Yeh rahe pehle wale options phir se: " + previous.title.replace(/^./, (c) => c.toLowerCase()) + "."));
     }
 
     if (/\b(?:track|status of|where is|cancel)\b.*\border\b/i.test(text)) {
       const references = text.match(/\b[0-9a-f]{8}-[0-9a-f-]{27,36}\b/gi) ?? [];
       const id = references.length === 1 ? z.uuid().safeParse(references[0]).data : state.lastOrderId;
       if (!id || references.length > 1 || (!references.length && /\border\s+(?:#|id\b|[a-z]*\d)/i.test(text))) {
-        return end("Which order do you mean? You can open it from your order history.");
+        return end(say("Which order do you mean? You can open it from your order history.", "Kaunsa order? Aap use order history se khol sakte hain."));
       }
       output.order = await call("track_order", { order_id: id });
       state.lastOrderId = id;
@@ -1274,8 +1297,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         state.pending = { ...expiry(), kind: "cancel", orderId: id };
         return end("Cancel this order for " + rupees(output.order.total) + "?", [{ kind: "approve", label: "Cancel order" }, { kind: "decline", label: "Keep order" }]);
       }
-      if (/cancel/i.test(text)) return end("This order is " + output.order.status.toLowerCase().replace(/_/g, " ") + " and can no longer be cancelled.");
-      return end("Your order is " + output.order.status.toLowerCase().replace(/_/g, " ") + ".");
+      if (/cancel/i.test(text)) return end(say("This order is " + output.order.status.toLowerCase().replace(/_/g, " ") + " and can no longer be cancelled.", "Yeh order abhi " + output.order.status.toLowerCase().replace(/_/g, " ") + " hai, isliye ab cancel nahi ho sakta."));
+      return end(say("Your order is " + output.order.status.toLowerCase().replace(/_/g, " ") + ".", "Aapka order abhi " + output.order.status.toLowerCase().replace(/_/g, " ") + " hai."));
     }
     if (hiCommand?.kind === "view_cart" || /^(?:(?:please |can i )?(?:show|view|check|see|what(?:'s| is) in) (?:me )?)?(?:the |my )?(?:cart|basket)[?.!]?$/i.test(text)) {
       const cart = await liveCart(); return end(say(cartLine(cart), hi.cartLine(cart)));
@@ -1285,7 +1308,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (compareIntent.test(text)) {
       const found = resolveIn(text, visible.map(referable), listContext());
       const picks = found.kind === "found" ? found.ids.map((id) => visible.find((item) => item.id === id)!) : [];
-      if (picks.length < 2) return end(visible.length ? "Which two options should I compare? For example, \"compare the first and third\"." : "There's no list to compare yet. What are you looking for?");
+      if (picks.length < 2) return end(visible.length ? say("Which two options should I compare? For example, \"compare the first and third\".", "Kaunse do options compare karun? Jaise \"pehla aur teesra compare karo\".")
+        : say("There's no list to compare yet. What are you looking for?", "Abhi compare karne ko koi list nahi hai. Kya dhoondh rahe hain?"));
       const lines = picks.map((item) => "Option " + (visible.indexOf(item) + 1) + ": " + item.name + " at " + item.restaurant + " — " + rupees(item.price)
         + ", spice " + item.spice + "/5, rated " + item.rating + "/5, about " + item.eta + " min.");
       const cheapest = [...picks].sort((a, b) => a.price - b.price)[0];
@@ -1303,13 +1327,20 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         : editIntent(text);
     const change = refinement(text);
     let preferenceOnly = false;
-    if (!command && active?.kind === "clarify") {
-      const options = active.action === "add" ? visible.map(referable)
+    // A reply to the open question ("pehla wala", "the second one", "Masala Dosa") answers that question
+    // first, numbered in the order the question named its options. Anything else continues normally.
+    const explicitAdd = command?.action === "add" && /\b(?:add|daal\w*|dalo|order|mangwa\w*|mangao|put)\b/i.test(text);
+    if (active?.kind === "clarify" && (!command || command.action === active.action || (command.action === "add" && !explicitAdd))) {
+      const pool = active.action === "add" ? visible.map(referable)
         : (await liveCart()).items.map((line) => ({ id: line.dish_id, name: line.name, price: line.unit_price }));
-      const found = resolveIn(selection?.ref ?? text, options.filter((option) => active.options.includes(option.id)), listContext());
-      if (found.kind === "found" && found.ids.length === 1) command = { action: active.action, ref: found.ids[0], quantity: active.quantity } as ReturnType<typeof editIntent>;
+      const options = active.options.flatMap((id) => pool.filter((option) => option.id === id));
+      const found = resolveIn(selection?.ref ?? command?.ref ?? text, options);
+      if (found.kind === "found" && found.ids.length === 1) {
+        const quantity = command && command.action === active.action && command.action !== "add" ? command.quantity : active.quantity;
+        command = { action: active.action, ref: found.ids[0], quantity } as ReturnType<typeof editIntent>;
+      }
     }
-    if (selection?.kind === "choice" && !command) return end("Which of the current options would you like?");
+    if (selection?.kind === "choice" && !command) return end(say("Which of the current options would you like?", "Current options mein se kaunsa chahiye?"));
 
     // Relative refinements: "something less spicy", "show cheaper ones", "options like the third one".
     // The anchor is, in order: a dish the customer names or points at; the active replacement
@@ -1321,7 +1352,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       let anchorId: string | undefined;
       if (mentionedPositions(text).length) {
         const found = resolveIn(text, visible.map(referable), listContext());
-        if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one do you mean?");
+        if (found.kind === "out_of_range") return end(say("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one do you mean?", hi.outOfRange(found.size)));
         if (found.kind === "found" && found.ids.length === 1) anchorId = found.ids[0];
       } else {
         const phrase = /\b(?:than|like|to|for|instead of)\s+(.+?)[.?!]*$/i.exec(text)?.[1]?.replace(/^(?:the|my|our) /i, "");
@@ -1340,7 +1371,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (command?.action === "replace") {
         const target = await cartTarget(command.ref);
         if (target.id) return await startReplacement(target.id, change);
-        return end(target.reason === "empty" ? "Your cart is empty, so there's nothing to replace. What would you like?" : whichCart(cart, "replace"));
+        return end(target.reason === "empty" ? say("Your cart is empty, so there's nothing to replace. What would you like?", hi.emptyCart) : whichCart(cart, "replace"));
       }
       const list = state.list && state.list.items.length && state.list.kind !== "replacements" ? state.list : null;
       const cartAnchor = inCart(state.focus) ? state.focus : cart.items.length === 1 ? cart.items[0].dish_id : undefined;
@@ -1348,17 +1379,18 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (cartAnchor) return await startReplacement(cartAnchor, change);
       if (cart.items.length > 1) return end(whichCart(cart, change.kind === "less_spicy" ? "find a milder alternative for" : "find an alternative for"));
       if (list) return await refineList(list, change);
-      if (change.kind !== "less_spicy" && change.kind !== "spicier") return end("What kind of dish should I look for?");
-      // Nothing on screen to compare against: search with the taste preference itself.
-      preferenceOnly = true;
+      if (change.kind !== "less_spicy" && change.kind !== "spicier") return end(say("What kind of dish should I look for?", "Kis tarah ki dish dhoondhun?"));
+      // Nothing on screen to compare against: a short taste-only request searches with that preference.
+      // Anything longer goes to the model whole, so the rest of the request is never dropped.
+      if (text.trim().split(/\s+/).length <= 5) preferenceOnly = true;
     }
 
     if (command) {
-      if (command.quantity < 1 || command.quantity > 50) return end("How many servings would you like, between 1 and 50?");
+      if (command.quantity < 1 || command.quantity > 50) return end(say("How many servings would you like, between 1 and 50?", "Kitni plates chahiye? 1 se 50 ke beech batayiye."));
       const verb = "verb" in command ? command.verb : undefined;
       if (command.action === "replace") {
         const target = await cartTarget(command.ref);
-        if (!target.id) return end(target.reason === "empty" ? "Your cart is empty, so there's nothing to replace. What would you like?" : whichCart(target.cart, "replace"));
+        if (!target.id) return end(target.reason === "empty" ? say("Your cart is empty, so there's nothing to replace. What would you like?", hi.emptyCart) : whichCart(target.cart, "replace"));
         return await startReplacement(target.id);
       }
       if (command.action === "add") {
@@ -1387,10 +1419,27 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           return end(say("I've added " + joinWords(names) + " from " + picks[0].restaurant + ". " + totalLine(result),
             hi.added(picks.map((pick) => hiQuantity(command!.quantity, pick.name)), picks[0].restaurant) + " " + hi.totalLine(result)));
         }
+        if (found.kind === "ambiguous" && found.latest) {
+          // Several readings of "the latest one": ask which, numbered as on screen. Nothing changes yet.
+          const start = listContext().batchStart;
+          const readings = found.ids.map((id) => {
+            const position = visible.findIndex((item) => item.id === id) + 1;
+            const [english, hindi] = position === visible.length ? ["the last one shown", "sabse aakhri dikhaya gaya"]
+              : position === start ? ["the first of the new ones", "naye wale mein pehla"] : ["the one you picked last", "jo aapne aakhri baar chuna"];
+            const label = "option " + position + " (" + visible[position - 1].name + ", ";
+            return { en: label + english + ")", hi: label + hindi + ")" };
+          });
+          state.pending = { kind: "clarify", action: "add", options: found.ids.slice(0, 3), quantity: command.quantity, ...expiry() };
+          const list = (words: string[], or: string) => words.length > 1 ? words.slice(0, -1).join(", ") + " " + or + " " + words.at(-1) : words.join("");
+          return end(say("By \"the latest one\", do you mean " + list(readings.map((r) => r.en), "or") + "? Nothing has changed yet.",
+            "\"Latest\" se aapka matlab " + list(readings.map((r) => r.hi), "ya") + " hai? Abhi kuch nahi badla."));
+        }
         if (found.kind === "ambiguous") {
           const options = found.ids.map((id) => visible.find((item) => item.id === id)!).filter(Boolean);
           state.pending = { kind: "clarify", action: "add", options: options.slice(0, 3).map((option) => option.id), quantity: command.quantity, ...expiry() };
-          return end("Which one do you mean — " + options.slice(0, 3).map((option) => option.name + " at " + option.restaurant + " (" + rupees(option.price) + ")").join(", ").replace(/, ([^,]*)$/, " or $1") + "?");
+          const choices = options.slice(0, 3);
+          return end(say("Which one do you mean — " + choices.map((option) => option.name + " at " + option.restaurant + " (" + rupees(option.price) + ")").join(", ").replace(/, ([^,]*)$/, " or $1") + "?",
+            "Kaunsa chahiye — " + choices.map((option) => option.name + " (" + option.restaurant + ", " + rupees(option.price) + ")").join(" ya ") + "?"));
         }
         const plain = isPronoun(command.ref);
         const named = command.ref.replace(/^(?:the|a|an) /i, "");
@@ -1415,9 +1464,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           if (matches.length) {
             showList("recommendations", matches, { query: named }, { next_offset: null, matching: matches.length, title: "Places serving " + named });
             state.pending = { kind: "clarify", action: "add", options: state.choices.slice(0, 3), quantity: command.quantity, ...expiry() };
-            return end("A few restaurants serve that. Which one would you like?");
+            return end(say("A few restaurants serve that. Which one would you like?", "Yeh kuch restaurants mein milta hai. Kaunsa chahiye?"));
           }
-          return end("I couldn't find " + named + " that fits " + summary() + ". Want to try a different dish?");
+          return end(say("I couldn't find " + named + " that fits " + summary() + ". Want to try a different dish?", named + " " + summary() + " mein fit hota hua nahi mila. Koi aur dish try karein?"));
         }
         if (verb === "select") command = null;
       }
@@ -1439,7 +1488,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (command.action === "swap") {
         const replacementPhrase = command.replacement!;
         const found = resolveIn(replacementPhrase, visible.map(referable), listContext());
-        if (found.kind === "out_of_range") return end("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one should replace " + line.name + "?");
+        if (found.kind === "out_of_range") return end(say("There " + (found.size === 1 ? "is only one option" : "are only " + found.size + " options") + " in the current list. Which one should replace " + line.name + "?", hi.outOfRange(found.size)));
         if (found.kind === "found" && found.ids.length === 1) {
           const pick = visible.find((item) => item.id === found.ids[0])!;
           const lastChange = state.list?.kind === "replacements" ? state.list.request : undefined;
@@ -1476,20 +1525,20 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       const attempt = (quantity: number): FollowUp => ({ action: "set", dishId: line.dish_id, quantity, name: line.name });
       if (command.action === "remove") {
         const result = await edit("remove", line.dish_id, 1);
-        if (result === "switch") return end("Your cart changed.");
+        if (result === "switch") return end(say("Your cart changed.", "Aapka cart badal gaya."));
         return end(say("I've removed " + line.name + ". " + totalLine(result), hi.removed(line.name) + " " + hi.totalLine(result)));
       }
       const wanted = command.action === "double" ? line.quantity * 2 : command.action === "increment" ? line.quantity + command.quantity
         : command.action === "decrement" ? line.quantity - 1 : command.quantity;
       if (wanted < 1) {
         const result = await edit("remove", line.dish_id, 1);
-        if (result === "switch") return end("Your cart changed.");
+        if (result === "switch") return end(say("Your cart changed.", "Aapka cart badal gaya."));
         return end(say("That was the last " + line.name + ", so I removed it. " + totalLine(result), hi.lastRemoved(line.name) + " " + hi.totalLine(result)));
       }
-      if (wanted > 50) return end("Each dish can have up to 50 servings. You have " + countWord(line.quantity) + " now.");
+      if (wanted > 50) return end(say("Each dish can have up to 50 servings. You have " + countWord(line.quantity) + " now.", "Ek dish ki zyada se zyada 50 plates ho sakti hain. Abhi " + line.quantity + " hain."));
       if (wanted === line.quantity) return end(say("You already have " + quantityOf(wanted, line.name) + ". " + totalLine(cart), hi.already(wanted, line.name) + " " + hi.totalLine(cart)));
       const result = await runEdit("set", line.dish_id, wanted, attempt(wanted));
-      if (result === "switch") return end("Your cart changed.");
+      if (result === "switch") return end(say("Your cart changed.", "Aapka cart badal gaya."));
       if (!("version" in result)) return result;
       return end(say("Done — you now have " + quantityOf(wanted, line.name) + ". " + totalLine(result), hi.set(wanted, line.name) + " " + hi.totalLine(result)));
     }
@@ -1499,11 +1548,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const food = hiFood ? { ...hiFood, dish: hiFood.query, restaurant: undefined } : requestedFood(text);
     const exclude = exclusion.exclude.length ? exclusion.exclude : undefined;
     if (!exclude && /^(?:please )?(?:order |find |show me )?(?:(?:something|anything)(?: nice| good| tasty)?|food)[.!?]?$/i.test(text)) {
-      return end("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?");
+      return end(say("What are you in the mood for — a dish, a cuisine, or something like \"spicy under ₹300\"?", "Kya khane ka mann hai — koi dish, cuisine, ya jaise \"₹300 se kam mein teekha\"?"));
     }
     const refuse = (english: string, hindi: string) => { state.hard = hardBefore; state.budgetOrigin = originBefore; return end(say(english, hindi)); };
     // An exclusion with no named food ("no dosa today, something different") is a broad request.
-    const local: Proposal | null = preferenceOnly || (exclude && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
+    // The exclusion shortcut covers only "no dosa today, something new": any other content goes to the model.
+    const onlyExclusion = Boolean(exclude) && exclusion.rest.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean).length <= 4;
+    const local: Proposal | null = preferenceOnly || (onlyExclusion && !food?.query) || (personal && !food?.query && mealOnly(text)) ? { action: "search", hard: {}, soft: {}, unresolved: [] }
       : food && (hiFood || hasExplicitFoodIntent(text, food))
         ? { action: food.order ? "add" : "search", query: food.query, quantity: food.quantity, hard: {}, soft: hot ? { spice: "hot" } : {}, unresolved: [] }
         : null;
@@ -1522,10 +1573,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (!local) {
       // Independent checks of the original words. A model proposal never overrules them.
       const mutation = ["add", "set", "remove", "swap"].includes(plan.action) || Boolean(food?.order);
-      if (mutation && hasCondition(text)) {
-        return refuse("I want to get that condition exactly right, so I haven't changed your cart. Tell me the change and the limit in one short message, for example \"make it 2 if the total is under ₹500\".", hi.conditionUnclear);
-      }
-      if (mutation && quantityNegation(text)) {
+      if (mutation && quantityNegation(hasCondition(text) ? actionClause(text) : text)) {
         return refuse("I'm not sure which change you want, so I haven't touched your cart. What quantity should it be?", hi.askQuantity);
       }
       const positions = mentionedPositions(text);
@@ -1533,36 +1581,80 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         return refuse("Do you mean option " + positions[0] + ", or " + plan.quantity + " servings? Nothing has changed yet.",
           "Option " + positions[0] + " chahiye, ya " + plan.quantity + " plates? Abhi kuch nahi badla.");
       }
+      if (!mutation && hasCondition(text) && /\d/.test(text)
+        && /\b(?:make|bump|set|change|update|raise|increase|lower|reduce|add|remove|kar do|karo|kar dijiye|daal\w*|badal\w*|hata\w*)\b/i.test(actionClause(text))) {
+        // A cart change with a condition that the model did not read as a change: ask, never guess.
+        return refuse("I want to get that condition exactly right, so I haven't changed your cart. Tell me the change and the limit in one short message, for example \"make it 2 if the total is under ₹500\".", hi.conditionUnclear);
+      }
+      if (mutation && hasCondition(text)) {
+        // A naturally worded condition read by the model, used only after independent checks of the
+        // customer's own words; the live cart then decides. The limit is never saved as a budget.
+        const condition = checkedCondition(text, plan.hard);
+        const quantity = plan.quantity ?? 1;
+        // The action part usually has one deterministic reading ("make it two", "teen kar do", "one
+        // more"); it wins over the model's action, which cannot see the cart. Otherwise the model's
+        // action is used only when the customer's words support it.
+        const clause = bareAction(actionClause(text));
+        const local = hinglish ? hinglishCommand(clause) : null;
+        const toNumber = /^(?:bump|bring|set|change|update|raise|increase|lower|reduce|make|take)\s+(?:it|that|this|them|(?:the|my)\s+(.+?))?\s*(?:up|down)?\s+to\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)$/i.exec(clause);
+        const toCount = toNumber ? (/^\d+$/.test(toNumber[2]) ? Number(toNumber[2]) : ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].indexOf(toNumber[2].toLowerCase()) + 1) : 0;
+        const known = local?.kind === "edit" && local.action !== "remove" ? { action: local.action, quantity: local.quantity, ref: local.ref }
+          : local?.kind === "add" ? { action: "add", quantity: local.quantity, ref: local.ref }
+            : toCount ? { action: "set", quantity: toCount, ref: toNumber![1] ?? "" } : editIntent(clause);
+        const parsedEdit = known && ["set", "increment", "double", "decrement", "add"].includes(known.action) ? { action: known.action, quantity: known.quantity, ref: known.ref } : null;
+        const edit = !condition || food?.order ? null
+          : parsedEdit && (parsedEdit.action !== "add" || mentionedPositions(parsedEdit.ref).length) ? parsedEdit
+            : plan.action === "set" && plan.quantity && mentionsCount(text, plan.quantity) && !incrementCue(clause) ? { action: "set", quantity: plan.quantity, ref: plan.query ?? "" }
+              : plan.action === "add" && (quantity === 1 || mentionsCount(text, quantity))
+                ? positions.length === 1 ? { action: "add", quantity, ref: text } : incrementCue(clause) ? { action: "increment", quantity, ref: plan.query ?? "" }
+                  // "Bump it to two": a quantity-setting verb with a stated number sets that quantity.
+                  : quantity > 1 && /\b(?:make|bump|set|change|update|raise|lower|increase|decrease|kar do|kar dijiye|karo|badal\w*)\b/i.test(clause) ? { action: "set", quantity, ref: plan.query ?? "" } : null
+                : null;
+        if (condition && edit) {
+          state.hard = hardBefore;
+          state.budgetOrigin = originBefore;
+          return await conditionalEdit(edit, condition);
+        }
+        return refuse("I want to get that condition exactly right, so I haven't changed your cart. Tell me the change and the limit in one short message, for example \"make it 2 if the total is under ₹500\".", hi.conditionUnclear);
+      }
       const proposed = foodTerms(plan.query);
       if (proposed && contradictsNegation(text, proposed)) return refuse("Okay, not " + proposed + ". What would you like instead?", hi.insteadOf(proposed));
     }
     const needsClarification = plan.unresolved.length > 0 || plan.action === "clarify";
     // A request that names a food is searched even if the model wanted to clarify; the results are the question.
     // If the model named none, try the message's own food words; an empty search falls back to asking.
-    const guessed = needsClarification && !food?.query && !foodTerms(plan.query) ? foodWordsFromText(text) : undefined;
-    if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length && !exclude) {
+    // A broad request with preferences ("something light, not too spicy") is a search, even when the
+    // model marks the dish itself unresolved; only a request with nothing to search on is asked about.
+    const lightWords = /\b(?:light|not heavy|halka|halki|halke)\b(?! (?:teekha|tikha|spicy|mirch))/i.test(text);
+    if (lightWords && plan.soft.light === undefined) plan.soft = { ...plan.soft, light: true };
+    const searchable = Object.keys(plan.soft).length > 0 || Object.keys(plan.hard).length > 0 || Boolean(namedMeal(text))
+      || /\b(?:not too spicy|mild|kam teekha|halka teekha|(?:zyada|jyada|bahut) teekha (?:nahi|mat|na))\b/i.test(text);
+    // Food words guessed from the whole sentence are tried only when nothing else is searchable.
+    const guessed = needsClarification && !food?.query && !foodTerms(plan.query) && !searchable ? foodWordsFromText(text) : undefined;
+    if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length && !exclude && !searchable) {
       return end(say("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start));
     }
     for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
       if (parsed.hard[key] !== undefined && plan.hard[key] !== undefined && parsed.hard[key] !== plan.hard[key]) {
-        return end("Which " + (key === "max_eta" ? "delivery time in minutes" : key.includes("spice") ? "spice level" : "price limit") + " should I use?");
+        return end(say("Which " + (key === "max_eta" ? "delivery time in minutes" : key.includes("spice") ? "spice level" : "price limit") + " should I use?",
+          "Kaunsi " + (key === "max_eta" ? "delivery time (minutes mein)" : key.includes("spice") ? "spice level" : "price limit") + " rakhun?"));
       }
     }
     if ((plan.hard.diet && parsed.hard.diet && plan.hard.diet !== parsed.hard.diet)
-      || (plan.target_id && !state.choices.includes(plan.target_id) && plan.target_id !== state.focus)) return end("Which dish and restrictions should I use?");
-    if (food?.quantity && plan.quantity !== undefined && plan.quantity !== food.quantity) return end("How many servings would you like?");
+      || (plan.target_id && !state.choices.includes(plan.target_id) && plan.target_id !== state.focus)) return end(say("Which dish and restrictions should I use?", "Kaunsi dish aur kaunsi restrictions rakhun?"));
+    if (food?.quantity && plan.quantity !== undefined && plan.quantity !== food.quantity) return end(say("How many servings would you like?", "Kitni plates chahiye?"));
     if (hot && plan.hard.min_spice === 4) delete plan.hard.min_spice;
     state.hard = mergeRestrictions(state.hard, plan.hard);
     // Soft taste preferences are temporary: a new request replaces the previous one.
     const softSpice = hot || change?.kind === "spicier" ? "hot" as const
-      : /\b(?:mild|not too spicy|kam teekha|kam tikha|halka)\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
+      : /\b(?:mild|not too spicy|kam teekha|kam tikha|halka teekha|(?:zyada|jyada|bahut) teekha (?:nahi|mat|na))\b/i.test(text) || change?.kind === "less_spicy" ? "mild" as const : plan.soft.spice;
     // A meal the customer names is sent as prefer.meal; it is never derived from the clock.
     const meal = namedMeal(text);
     state.soft = { ...plan.soft, ...(softSpice && { spice: softSpice }), ...(meal && { meal }) };
     if (!softSpice) delete state.soft.spice;
     if (plan.action === "set" && /\b(?:bump|bring|adjust|raise|lower|cut|set|change|make)\b.*\b(?:to|at)\b/i.test(text)) {
       const wanted = requestedQuantity(text);
-      if (!wanted || wanted !== plan.quantity) return end("How many servings should the selected dish have?");
+      if (!wanted || wanted !== plan.quantity) return end(say("How many servings should the selected dish have?", "Chuni hui dish ki kitni plates rakhun?"));
       const cart = await liveCart();
       const target = cart.items.filter(line => text.toLowerCase().includes(line.name.toLowerCase()) || text.toUpperCase().includes(line.dish_id));
       const id = target.length === 1 ? target[0].dish_id
@@ -1570,12 +1662,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (!id || !cart.items.some(line => line.dish_id === id) || (plan.target_id && plan.target_id !== id)) return end(whichCart(cart, "change"));
       const line = cart.items.find((item) => item.dish_id === id)!;
       const result = await runEdit("set", id, wanted, { action: "set", dishId: id, quantity: wanted, name: line.name });
-      if (result === "switch") return end("Your cart changed.");
+      if (result === "switch") return end(say("Your cart changed.", "Aapka cart badal gaya."));
       if (!("version" in result)) return result;
-      return end("Done — you now have " + quantityOf(wanted, line.name) + ". " + totalLine(result));
+      return end(say("Done — you now have " + quantityOf(wanted, line.name) + ". " + totalLine(result), hi.set(wanted, line.name) + " " + hi.totalLine(result)));
     }
     if (plan.action === "view") { const cart = await liveCart(); return end(cartLine(cart)); }
-    if (!["search", "add", "clarify", "menu"].includes(plan.action)) return end("Would you like to find a dish or change your cart?");
+    if (!["search", "add", "clarify", "menu"].includes(plan.action)) return end(say("Would you like to find a dish or change your cart?", "Koi dish dhoondhni hai ya cart badalna hai?"));
     // Model queries can carry adjectives ("paneer comforting dish"); search on the food words only.
     const query = foodTerms(food ? food.query : plan.query) ?? guessed;
     const dishWords = food?.dish ? foodTerms(food.dish) : undefined;
@@ -1612,13 +1704,14 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           if (state.hard.max_price !== undefined && cheapest.best.price > state.hard.max_price) blockers.push("the cheapest is " + rupees(cheapest.best.price) + " a dish");
           if (state.hard.max_eta !== undefined && fastest.best.eta > state.hard.max_eta) blockers.push("the fastest takes about " + fastest.best.eta + " min");
           await liveCart().catch(() => undefined);
-          return end("Nothing" + (query ? " matching " + query : "") + " fits all of " + summary() + (blockers.length ? ": " + joinWords(blockers) : "")
-            + ". Would you like to raise the limit, or try something else?");
+          return end(say("Nothing" + (query ? " matching " + query : "") + " fits all of " + summary() + (blockers.length ? ": " + joinWords(blockers) : "")
+            + ". Would you like to raise the limit, or try something else?",
+          (query ? query + " mein " : "") + "kuch bhi " + summary() + " mein poori tarah fit nahi hota" + (blockers.length ? " (" + joinWords(blockers) + ")" : "") + ". Limit badhayein, ya kuch aur try karein?"));
         }
       }
       if (calls < limit) await liveCart();
-      return end(query ? "I couldn't find " + query + " that fits " + summary() + ". What else would you like to try?"
-        : "Nothing fits " + summary() + " right now. Which preference would you like to change?");
+      return end(query ? say("I couldn't find " + query + " that fits " + summary() + ". What else would you like to try?", query + " " + summary() + " mein fit hota hua nahi mila. Aur kya try karein?")
+        : say("Nothing fits " + summary() + " right now. Which preference would you like to change?", "Abhi " + summary() + " mein kuch fit nahi hota. Kaunsi preference badlein?"));
     }
     const shownOffers = batched ? eligible.slice(0, pageSize) : eligible;
     const nextOffset = named.length === result.matches.length ? result.next_offset : null;
@@ -1627,9 +1720,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const title = query ? "Options for " + query : prefer?.meal ? prefer.meal[0].toUpperCase() + prefer.meal.slice(1) + " ideas" : "Recommendations";
     if (batched) showBatch(eligible, request, { next_offset: nextOffset, matching: matchingCount, title });
     else showList("recommendations", shownOffers, request, { next_offset: nextOffset, matching: matchingCount, title });
-    if (needsClarification) return end("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?");
+    if (needsClarification) return end(say("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?",
+      "Yeh rahe kuch " + (query ? query + " " : "") + "options jo " + (summary() || "aapki profile") + " mein fit hote hain. Kaunsa chahiye, ya kya badlun?"));
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
-      if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end("Which dish or cuisine would you like?");
+      if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end(say("Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?"));
       const pick = itemOf(eligible[0]);
       const added = await runEdit("add", pick.id, food.quantity, { action: "add", dishId: pick.id, quantity: food.quantity, name: pick.name });
       if (added === "switch") return end(pick.name + " is from " + pick.restaurant + ", a different restaurant. Replace your current cart with it?",
@@ -1647,10 +1741,12 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, noun);
     if (prefer && taste && !exact) {
       const best = shownOffers[0].best.spice_level;
-      return end("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.");
+      return end(say("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.",
+        "Koi " + taste + " option " + (scope || "aapki restrictions") + " mein fit nahi hua, isliye yeh sabse kareeb wale hain — " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "pehle kuch" : "pehla") + " spice " + best + "/5 hai."));
     }
     if (prefer && taste && exact < shown) {
-      return end("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.");
+      return end(say("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.",
+        exact + " " + taste + " option" + (exact === 1 ? "" : "s") + " " + (scope || "aapki restrictions") + " mein fit hue, woh pehle dikhaye hain. Uske baad sabse kareeb " + (prefer.min_spice !== undefined ? "kam teekhe" : "zyada teekhe") + " options hain."));
     }
     const without = exclude ? ", leaving out " + joinWords(exclude) : "";
     return end(say("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
@@ -1672,6 +1768,25 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
   } finally {
     await client?.close();
   }
+}
+
+// Safety and restriction text keeps its exact English wording; a Hinglish thread also gets this
+// plain explanation of the same facts (P07.7). Checkout and approval text is never rewritten.
+const safetyHints: [RegExp, string][] = [
+  [/You mentioned a nut allergy, so I'm leaving out/, "Matlab: aapne nut allergy batayi hai, isliye jab tak aap nahi batate, aisi dishes nahi dikha raha."],
+  [/I won't filter for nuts/, "Matlab: nuts ka filter nahi lagega; aapki diet aur saved allergies lagu rahengi."],
+  [/I've set that question aside/, "Matlab: sawaal abhi chhod diya, par nut wali dishes tab tak nahi dikhaunga jab tak aap nahi batate."],
+  [/dropped that question and haven't added a restriction/, "Matlab: koi nayi restriction add nahi hui."],
+  [/I'll leave out dishes with .* in this conversation/, "Matlab: is chat mein yeh cheezein wali dishes nahi dikhengi; saved profile nahi badla."],
+  [/I'll keep those restrictions for this conversation/, "Matlab: yeh restrictions is chat mein lagu rahengi."],
+  [/lists an allergen you avoid/, "Matlab: is dish mein aapka allergen hai, isliye add nahi kiya; cart nahi badla."],
+  [/doesn't fit your diet/, "Matlab: yeh dish aapki diet mein fit nahi hoti, isliye add nahi ki; cart nahi badla."],
+  [/would arrive later than your delivery limit/, "Matlab: yeh aapki delivery time limit se der se aayegi; cart nahi badla."],
+  [/changed in another window, so I stopped/, "Matlab: cart doosri window mein badla, isliye overwrite se bachne ke liye ruka. Cart check karke phir try kijiye."],
+  [/(?:limit|budget).*Nothing in your cart changed/i, "Matlab: yeh aapki limit se zyada hai; cart nahi badla."],
+];
+function safetyHint(text: string) {
+  return safetyHints.find(([pattern]) => pattern.test(text))?.[1] ?? null;
 }
 
 /** Customer-facing explanation: what blocked the action, what is unchanged, what to do next. */

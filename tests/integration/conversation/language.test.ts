@@ -143,7 +143,7 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
     await owner.send("Show me lingo curry");
     await owner.send("view the menu of the first one");
-    await owner.send("add the 1st and 2nd");
+    await owner.send("add the 3rd and 5th");
     // A cart change from another thread clears the focused line in this one.
     const cart = (await owner.cart("view")).data!;
     expect(cart.items).toHaveLength(2);
@@ -155,6 +155,14 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     const ask = await owner.send("Do kar do");
     expect(ask.last.assistant_text).toMatch(/^Kaunsi dish badlun — .+ ya .+\?$/);
     expect((await owner.cart("view")).data?.items.map((line) => line.quantity).sort()).toEqual([1, 3]);
+    // "doosra wala" answers that question (the second line it named), never adds visible option 2.
+    const named = (await owner.cart("view")).data!.items;
+    const reply = await owner.send("doosra wala");
+    const after = (await owner.cart("view")).data!.items;
+    expect(after).toHaveLength(2);
+    expect(after.find((line) => line.dish_id === named[1].dish_id)?.quantity).toBe(2);
+    expect(after.find((line) => line.dish_id === named[0].dish_id)?.quantity).toBe(named[0].quantity);
+    expect(reply.last.assistant_text).toContain("Ho gaya");
     const empty = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
     expect((await empty.send("teen kar do")).last.assistant_text).toBe("Aapka cart khaali hai. Kya add karun?");
   });
@@ -175,8 +183,14 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     expect(stable.last.result?.cart?.items.map((line) => line.dish_id)).toEqual([items[0].id]);
     const newest = await owner.send("the first of the new ones");
     expect(newest.last.result?.cart?.items.map((line) => line.dish_id).sort()).toEqual([items[0].id, items[10].id].sort());
+    // "The latest one" now has two readings (option 20, last shown; option 11, first new and just added):
+    // one question, nothing changes, and the reply answers that question.
     const latest = await owner.send("add the latest one");
-    expect(latest.last.result?.cart?.items.map((line) => line.dish_id)).toContain(items[19].id);
+    expect(latest.last.assistant_text).toBe(`By "the latest one", do you mean option 20 (${items[19].name}, the last one shown) or option 11 (${items[10].name}, the first of the new ones)? Nothing has changed yet.`);
+    expect(starts(latest.last).some((name) => writes.has(name))).toBe(false);
+    const answered = await owner.send("the first one");
+    expect(answered.last.result?.cart?.items.map((line) => line.dish_id)).toContain(items[19].id);
+    expect(answered.last.result?.cart?.items).toHaveLength(3);
     const hinglish = await owner.send("naye wale mein se doosra add karo");
     expect(hinglish.last.result?.cart?.items.map((line) => line.dish_id)).toContain(items[11].id);
     const outside = await owner.send("the 12th of the new ones");
@@ -251,6 +265,84 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     expect(outage.last.assistant_text).toBe("Main yeh condition abhi check nahi kar paya, isliye kuch nahi badla. Cart ke + aur − buttons use kijiye, ya thodi der baad phir try kijiye.");
     expect(outage.state.hard.max_total).toBeUndefined();
     expect((await owner.cart("view")).data).toMatchObject({ version: before.version, items: [{ quantity: 1 }] });
+  });
+
+  // Natural wording is read by the model; here the model's reading is injected (including wrong
+  // readings) so the independent checks and the live-cart decision are what is tested.
+  it("runs a model-read condition only after checking it against the customer's own words", async ({ skip }) => {
+    if (!seeded) skip();
+    const owner = await http.web({ city: "Bengaluru", diet: "veg", allergens: [] });
+    const first = (await owner.send("Show dosa options")).last.result!.offers[0].best;
+    await owner.send("add the 1st one");
+    const reading = (proposal: Partial<workflow.Proposal>) => modelCalls.mockImplementationOnce(async () => ({ hard: {}, soft: {}, unresolved: [], ...proposal } as workflow.Proposal));
+    const quantity = async () => (await owner.cart("view")).data!.items[0].quantity;
+    const two = first.price * 2;
+
+    reading({ action: "set", quantity: 2, hard: { max_total: two - 1 } });
+    const blocked = await owner.send(`could you make it two, as long as I don't end up paying more than ${two - 1} in total`);
+    expect(blocked.last.assistant_text).toMatch(new RegExp(`^Two × .+ would cost ₹${two.toLocaleString("en-IN")}, over the ₹${(two - 1).toLocaleString("en-IN")} limit`));
+    expect(blocked.state.hard.max_total).toBeUndefined();
+    expect(await quantity()).toBe(1);
+
+    // The model forgot that "below" is strict; the checked limit is one rupee lower, and two still fits exactly.
+    reading({ action: "set", quantity: 2, hard: { max_total: two + 1 } });
+    const allowed = await owner.send(`bump it to two provided the bill stays below ${two + 1}`);
+    expect(allowed.last.assistant_text).toContain(`within your ₹${two.toLocaleString("en-IN")} condition`);
+    expect(await quantity()).toBe(2);
+    expect(allowed.state.hard.max_total).toBeUndefined();
+
+    // Wrong readings change nothing: an absolute quantity for "one more", a quantity never said,
+    // a limit never written, a non-price condition, and an inverted condition.
+    for (const [text, proposal] of [
+      ["bump it up a bit as long as everything stays under 5000", { action: "set", quantity: 4, hard: { max_total: 4999 } }],
+      ["make it four as long as everything stays under 9999", { action: "set", quantity: 4, hard: { max_total: 12_000 } }],
+      ["make it four if it arrives within 30 minutes", { action: "set", quantity: 4, hard: { max_eta: 30 } }],
+      ["make it four unless the total goes over 9999", { action: "set", quantity: 4, hard: { max_total: 9999 } }],
+    ] as const) {
+      reading(proposal as Partial<workflow.Proposal>);
+      const before = modelCalls.mock.calls.length;
+      const refused = await owner.send(text);
+      expect(modelCalls.mock.calls.length, text + " → " + refused.last.assistant_text).toBe(before + 1);
+      expect(refused.last.assistant_text, text).toMatch(/haven't changed your cart|haven't touched your cart/);
+      expect(starts(refused.last).some((name) => writes.has(name)), text).toBe(false);
+      expect(await quantity(), text).toBe(2);
+      expect(refused.state.hard.max_total, text).toBeUndefined();
+    }
+
+    // The customer's own "one more" outranks a wrong absolute reading (set 5): 2 + 1, then checked.
+    reading({ action: "set", quantity: 5, hard: { max_total: 4999 } });
+    const more = await owner.send("one more please, as long as everything stays under 5000");
+    expect(more.last.result?.cart?.items[0].quantity).toBe(3);
+    // "Bump it to four" read by the model as "add 4" sets four, the number the customer said.
+    reading({ action: "add", quantity: 4, hard: { max_total: 4999 } });
+    const bumped = await owner.send("fine, bump it to four provided everything stays below 5000");
+    expect(bumped.last.result?.cart?.items[0].quantity).toBe(4);
+
+    // A Hinglish wording the fast path does not know goes to the model, with the same checks.
+    const five = first.price * 5;
+    reading({ action: "add", quantity: 5, hard: { max_total: five } });
+    const hinglish = await owner.send(`agar total ${five} se upar na jaye to paanch kar do`);
+    expect(hinglish.state.locale).toBe("hi-Latn");
+    expect(hinglish.last.result?.cart?.items[0].quantity).toBe(5);
+    expect(hinglish.last.assistant_text).toContain("ki condition ke andar");
+    // Every injected reading was used by the turn it was meant for (Show dosa + 9 conditional turns).
+    expect(modelCalls).toHaveBeenCalledTimes(10);
+  });
+
+  it("answers general replies in Hinglish from the same facts while checkout text stays English", async () => {
+    const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+    const list = await owner.send("lingo curry dikhao");
+    expect(list.state.locale).toBe("hi-Latn");
+    const menu = await owner.send("pehle wale ka menu dikhao");
+    expect(menu.last.result?.list).toMatchObject({ kind: "menu", restaurant_id: shopId });
+    expect(menu.last.assistant_text).toBe(`${shop} ki saari 25 dishes vegetarian mein fit hoti hain. Yeh rahi pehli 10.`);
+    expect((await owner.send("option 40 add karo")).last.assistant_text).toMatch(/^Current list mein sirf 10 options hain/);
+    const added = await owner.send("teesra wala add karo");
+    expect(added.last.assistant_text).toMatch(/cart mein add kar diya\. Ab total ₹[\d,]+ hai\.$/);
+    // The order review summary is English in every thread language.
+    const review = await owner.send("checkout");
+    expect(review.last.assistant_text).toMatch(/^Here is your order review for ₹[\d,]+\. Nothing is placed until you approve it\./);
+    expect(modelCalls).not.toHaveBeenCalled();
   });
 
   it("keeps English replies and the P07.5 path when Hinglish is switched off", async ({ skip }) => {
