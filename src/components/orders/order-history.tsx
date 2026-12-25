@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import Link from "next/link";
 import { useState } from "react";
 import { deliverySteps, type OrderSummary } from "../../contracts/orders";
@@ -18,7 +19,7 @@ export function OrderHistory({ initial }: { initial: History }) {
     setBusy(true);
     setNotice("");
     try {
-      const result = await fetch(`/api/orders?cursor=${encodeURIComponent(history.next_cursor)}`, { cache: "no-store" });
+      const result = await sessionFetch(`/api/orders?cursor=${encodeURIComponent(history.next_cursor)}`, { cache: "no-store" });
       if (!result.ok) throw new Error();
       const page = await result.json() as History;
       setHistory((current) => ({ orders: [...current.orders, ...page.orders], next_cursor: page.next_cursor }));

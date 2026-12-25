@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import { ArrowUp, Plus, ShoppingBasket, Square } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -29,13 +30,13 @@ const dietNames: Record<Diet, string> = { jain: "Jain", veg: "Vegetarian", egget
 const allergenNames: Record<Allergen, string> = { peanut: "peanuts", tree_nut: "tree nuts", dairy: "dairy", egg: "egg", gluten: "gluten", soy: "soy", shellfish: "shellfish" };
 
 async function readDetail(id: string) {
-  const response = await fetch(`/api/conversations/${id}`, { cache: "no-store" });
+  const response = await sessionFetch(`/api/conversations/${id}`, { cache: "no-store" });
   if (!response.ok) return null;
   return await response.json() as ConversationDetail;
 }
 
 async function createThread(reuseEmpty = false) {
-  const response = await fetch("/api/conversations", {
+  const response = await sessionFetch("/api/conversations", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reuseEmpty ? { reuse_empty: true } : {}),
   });
   if (!response.ok) throw new Error("Could not start a conversation.");
@@ -196,7 +197,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
   }, []);
   const refreshCart = useCallback(async (conversationId: string | null = roomId) => {
     try {
-      const response = await fetch("/api/cart/action", {
+      const response = await sessionFetch("/api/cart/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation_id: conversationId ?? undefined, client_id: crypto.randomUUID(), action: "view", args: {} }),
       });
@@ -325,14 +326,14 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
       const spoken = override ? override.voice ?? null : voiceDraft;
       // A voice draft never carries a typed approval: only the review's buttons approve it.
       if (!override && !spoken && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
-        const challenge = await fetch(`/api/reviews/${stage.id}/challenge`, {
+        const challenge = await sessionFetch(`/api/reviews/${stage.id}/challenge`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
           body: JSON.stringify({ stage: stage.stage }),
         });
         if (!challenge.ok) { setNotice("The review changed. Open the current review again."); return; }
         decision = { review_id: stage.id, stage_nonce: (await challenge.json()).stage_nonce };
       }
-      const response = await fetch("/api/chat", {
+      const response = await sessionFetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
         body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text, ...decision, ...(spoken && { voice_draft: spoken }),
           ...(override?.selection && { selection: override.selection }),
@@ -406,7 +407,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         }
         if (done) {
           retry.current = null;
-          void fetch("/api/conversations", { cache: "no-store" }).then(async (response) => {
+          void sessionFetch("/api/conversations", { cache: "no-store" }).then(async (response) => {
             if (response.ok) setRecentThreads((await response.json() as { conversations: Thread[] }).conversations);
           }).catch(() => {});
         }
@@ -435,7 +436,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         setRoomId(room.id);
         window.history.replaceState(null, "", `/genie/${room.id}`);
       }
-      const response = await fetch("/api/cart/action", {
+      const response = await sessionFetch("/api/cart/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...command, conversation_id: conversationId, client_id: crypto.randomUUID() }),
       });
@@ -571,7 +572,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
+                if (!event.repeat) event.currentTarget.form?.requestSubmit();
               }
             }}
             maxLength={2_000} rows={2} placeholder="Tell Genie what you're looking for" className="w-full resize-y rounded-lg bg-card p-2 select-text placeholder:text-muted-foreground" />

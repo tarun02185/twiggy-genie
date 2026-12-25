@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { mergeRestrictions } from "../../commerce/policy";
@@ -17,6 +18,10 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now);
   const lock = useRef(false);
+  const stageHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (review?.approved === 1 && review.required === 2 && review.status === "open") stageHeading.current?.focus();
+  }, [review?.approved, review?.required, review?.status]);
   const placedCallback = useRef(onPlaced);
   useEffect(() => { placedCallback.current = onPlaced; }, [onPlaced]);
   useEffect(() => {
@@ -28,10 +33,11 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
 
   const refresh = useCallback(async () => {
     try {
-      const response = await fetch(base, { cache: "no-store" });
+      const response = await sessionFetch(base, { cache: "no-store" });
       if (!response.ok) throw new Error();
       const current = await response.json() as Review;
       setReview(current);
+      if (current.status !== "open") setNotice("");
       if (current.order_id) placedCallback.current?.(current.order_id);
     } catch {
       setNotice("This review is unavailable. Check that you are signed in to the requesting account.");
@@ -51,7 +57,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
     setNotice("");
     try {
       const stage = review.approved + 1;
-      const send = (action: string, data: object) => fetch(`${base}/${action}`, {
+      const send = (action: string, data: object) => sessionFetch(`${base}/${action}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
       });
       const challenge = await send("challenge", { stage });
@@ -98,7 +104,9 @@ export function ReviewCard({ id, onClose, onPlaced, onStage }: {
       {review.status === "open" && !expired && approved === required && <p role="status">
         {review.source === "personal" ? "Approved. Return to the MCP client to place this order." : "Checking your approved order."}
       </p>}
-      {active && required === 2 && <p className="text-sm font-semibold">Approval {approved + 1} of 2 · {total}</p>}
+      {active && required === 2 && (
+        <h3 tabIndex={-1} ref={stageHeading} className="text-sm font-semibold">Approval {approved + 1} of 2 · {total}</h3>
+      )}
       {notice && <p role="status" className="text-sm text-destructive">{notice}</p>}
       <div className="flex flex-wrap gap-2">
         {onClose && <Button className="min-h-11" variant="outline" onClick={onClose}>Edit cart</Button>}

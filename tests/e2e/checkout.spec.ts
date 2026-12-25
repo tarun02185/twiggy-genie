@@ -99,6 +99,66 @@ test.describe("checkout over Browser and independent MCP", () => {
     await expect(page.getByText("Your cart is empty.")).toBeVisible();
   });
 
+  test("an expired session leaves the private chat and preserves only a safe return path", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await openGenie(page);
+    await page.getByLabel("Message Genie").fill("Show review dosa");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByRole("list", { name: "Matching dishes" }).last().getByText(shop, { exact: false }).first()).toBeVisible();
+    const path = new URL(page.url()).pathname;
+    await page.context().clearCookies();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page).toHaveURL(`${baseURL}/login?next=${encodeURIComponent(path)}`, { timeout: 10000 });
+    await expect(page.getByLabel("Message Genie")).toHaveCount(0);
+  });
+
+  test("a held key cannot approve twice and a lost final reply recovers one receipt", async ({ page, baseURL }) => {
+    const email = await register(page, baseURL!);
+    await openGenie(page);
+    await page.getByLabel("Message Genie").fill("Show eggetarian dosa");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Show eggetarian dosa", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    const id = new URL(page.url()).pathname.split("/").at(-1);
+    const added = await page.request.post("/api/cart/action", { headers: { Origin: baseURL! }, data: {
+      client_id: randomUUID(), conversation_id: id, action: "add", args: { dish_id: dishId, quantity: 21, expected_version: 0 },
+    } });
+    expect(added.status()).toBe(200);
+    await page.reload();
+    await page.getByRole("button", { name: "Review order", exact: true }).click();
+    const review = page.getByRole("region", { name: "Order review" });
+    const first = review.getByRole("button", { name: "Approve ₹2,100" });
+    await expect(review.getByText(/^Diet veg\b/)).toBeVisible();
+    let decisions = 0;
+    page.on("request", req => { if (req.url().endsWith("/decision")) decisions++; });
+    await first.focus();
+    await page.keyboard.down("Enter");
+    const heading = review.getByRole("heading", { name: /Approval 2 of 2/ });
+    await expect(heading).toBeFocused({ timeout: 8000 });
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    const final = review.getByRole("button", { name: "Confirm again ₹2,100" });
+    await final.dispatchEvent("click", { detail: 2 });
+    await expect(final).toBeEnabled();
+    expect(decisions).toBe(1);
+    await page.route("**/api/reviews/*/decision", async route => {
+      const committed = await route.fetch();
+      expect(committed.ok()).toBe(true);
+      await route.abort("failed");
+    }, { times: 1 });
+    await final.click();
+    await expect(review.getByText("Order placed.", { exact: false })).toBeVisible();
+    await expect(page.getByText("Your cart is empty.")).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("link", { name: "Track order", exact: true })).toHaveCount(1);
+    expect(decisions).toBe(2);
+    const { db, pool } = createDatabase(testDatabaseUrl!);
+    try {
+      const [owner] = await db.select({ id: profiles.id }).from(profiles).innerJoin(user, eq(profiles.authUserId, user.id)).where(eq(user.email, email));
+      expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(1);
+    } finally { await pool.end(); }
+  });
+
   test("Genie checkout reviews the exact total and waits for explicit approval", async ({ page, baseURL }) => {
     const email = await register(page, baseURL!);
     await openGenie(page);
@@ -120,11 +180,11 @@ test.describe("checkout over Browser and independent MCP", () => {
       const [owner] = await db.select({ id: profiles.id }).from(profiles).innerJoin(user, eq(profiles.authUserId, user.id)).where(eq(user.email, email));
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(0);
       await page.getByRole("button", { name: `Decrease ${dish} quantity` }).click();
-    await expect(review).toHaveCount(0);
-    await page.getByRole("button", { name: `Increase ${dish} quantity` }).click();
-    await page.getByRole("button", { name: "Review order", exact: true }).click();
-    await expect(review.getByRole("button", { name: "Approve ₹200", exact: true })).toBeVisible();
-    await review.getByRole("button", { name: "Decline" }).click();
+      await expect(review).toHaveCount(0);
+      await page.getByRole("button", { name: `Increase ${dish} quantity` }).click();
+      await page.getByRole("button", { name: "Review order", exact: true }).click();
+      await expect(review.getByRole("button", { name: "Approve ₹200", exact: true })).toBeVisible();
+      await review.getByRole("button", { name: "Decline" }).click();
       await expect(review.getByText("Order declined.", { exact: false })).toBeVisible();
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(0);
       await page.getByRole("button", { name: "Review order", exact: true }).click();

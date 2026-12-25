@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import { Mic, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../ui/button";
@@ -71,7 +72,7 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
       form.append("conversation_id", room);
       form.append("duration_ms", String(Math.round(duration)));
       form.append("audio", clip, "clip");
-      const response = await fetch("/api/voice/transcribe", { method: "POST", body: form, signal: abort.signal });
+      const response = await sessionFetch("/api/voice/transcribe", { method: "POST", body: form, signal: abort.signal });
       const result = await response.json() as Result;
       if (mine !== generation.current) return;
       if (!response.ok || !result.data?.text) {
@@ -175,7 +176,7 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
       void (async () => {
         try {
           const room = await ensureRoom();
-          const response = await fetch("/api/voice/transcribe", {
+          const response = await sessionFetch("/api/voice/transcribe", {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversation_id: room, source: "browser" }),
           });
           const result = await response.json() as Result;

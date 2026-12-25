@@ -52,6 +52,30 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     } finally { await pool.end(); }
   });
 
+  test("a choice card keeps both servings and a tighter limit immediately blocks review", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await openGenie(page);
+    const send = async (text: string) => {
+      await page.getByLabel("Message Genie").fill(text);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    };
+    await send("Order two carousel curry");
+    await expect(page.getByText(/^Which option should I add/)).toBeVisible();
+    await expect(page.getByText("Your cart is empty.")).toBeVisible();
+    const cards = page.getByRole("list", { name: "Matching dishes" }).last();
+    const second = cards.getByRole("article").nth(1);
+    const name = (await second.getAttribute("aria-label"))!.replace(/^Option 2: /, "");
+    await second.getByRole("button", { name: "Add to cart" }).click();
+    const review = page.getByRole("region", { name: "Order review" });
+    await expect(review.getByText(`2 × ${name}`)).toBeVisible();
+    await send("Set my budget to 150");
+    await expect(review).toHaveCount(0);
+    await expect(page.getByText(/^Budget ₹150 · set in this chat .* over$/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Review order", exact: true })).toBeDisabled();
+    await expect(page.getByText(`2 × ${name}`, { exact: true })).toBeVisible();
+  });
+
   test("numbers, pages, swaps and recovers without losing the cart", async ({ page, baseURL }) => {
     await register(page, baseURL!);
     await openGenie(page);

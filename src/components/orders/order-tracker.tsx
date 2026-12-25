@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Order } from "../../contracts/checkout";
@@ -53,7 +54,7 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
   }, []);
 
   const request = useCallback(async (action: OrderAction) => {
-    const response = await fetch(endpoint, {
+    const response = await sessionFetch(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action),
     });
     const result = await response.json() as Response;
@@ -98,7 +99,7 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
       while (!abort.signal.aborted) {
         let outcome: StreamOutcome;
         try {
-          const response = await fetch(`/api/orders/${initial.order_id}/events`, {
+          const response = await sessionFetch(`/api/orders/${initial.order_id}/events`, {
             headers: lastEvent.current ? { "Last-Event-ID": lastEvent.current } : {}, signal: abort.signal, cache: "no-store",
           });
           outcome = [401, 403, 404].includes(response.status) ? "denied" : !response.ok ? "broken" : await readOrderStream(response, (event) => {

@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import { Square, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../ui/button";
@@ -48,7 +49,7 @@ export function ListenButton({ conversationId, turnId }: { conversationId: strin
     const request = new AbortController();
     abort.current = request;
     try {
-      const response = await fetch("/api/voice/speak", {
+      const response = await sessionFetch("/api/voice/speak", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
         body: JSON.stringify({ conversation_id: conversationId, turn_id: turnId }),
       });

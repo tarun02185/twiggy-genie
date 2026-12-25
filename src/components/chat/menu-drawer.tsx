@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionFetch } from "../../lib/session-fetch";
 import { useEffect, useState } from "react";
 import type { Dish, Restaurant, UnavailableDish } from "../../contracts/discovery";
 import { Button } from "../ui/button";
@@ -28,7 +29,7 @@ export function MenuDrawer({ restaurantId, conversationId, swapping, disabled, o
     setError("");
     try {
       const params = new URLSearchParams({ restaurant_id: restaurantId, offset: String(offset), ...(conversationId && { conversation_id: conversationId }) });
-      const response = await fetch(`/api/menu?${params}`, { cache: "no-store" });
+      const response = await sessionFetch(`/api/menu?${params}`, { cache: "no-store" });
       const result = await response.json() as { data?: Menu; error?: { message: string } };
       if (!response.ok || !result.data) throw new Error(result.error?.message ?? "Could not open this menu.");
       const page = result.data;
