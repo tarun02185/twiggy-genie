@@ -1,0 +1,93 @@
+"use client";
+
+import { Square, Volume2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Button } from "../ui/button";
+
+// P07.9 Listen/Stop for one completed reply. Audio is requested only on tap, one reply
+// plays at a time, and every temporary object URL is released when playback ends.
+
+let playing: { owner: symbol; stop: () => void } | null = null;
+
+/** Stop whatever is playing: before recording, a new playback, navigation or sign-out. */
+export function stopPlayback() {
+  const current = playing;
+  playing = null;
+  current?.stop();
+}
+
+type Result = { data?: { display: string; mime: string; audio: string }; error?: { message: string } };
+
+export function ListenButton({ conversationId, turnId }: { conversationId: string; turnId: string }) {
+  const [phase, setPhase] = useState<"idle" | "loading" | "playing">("idle");
+  const [caption, setCaption] = useState("");
+  const [notice, setNotice] = useState("");
+  const me = useRef(Symbol("listen"));
+  const abort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const owner = me.current;
+    return () => {
+      abort.current?.abort();
+      if (playing?.owner === owner) stopPlayback();
+    };
+  }, []);
+
+  async function listen() {
+    if (phase !== "idle") {
+      abort.current?.abort();
+      if (playing?.owner === me.current) stopPlayback();
+      setPhase("idle");
+      return;
+    }
+    stopPlayback();
+    setNotice("");
+    setPhase("loading");
+    const request = new AbortController();
+    abort.current = request;
+    try {
+      const response = await fetch("/api/voice/speak", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
+        body: JSON.stringify({ conversation_id: conversationId, turn_id: turnId }),
+      });
+      const result = await response.json() as Result;
+      if (!response.ok || !result.data) { setNotice(result.error?.message ?? "Couldn't read this reply aloud."); setPhase("idle"); return; }
+      setCaption(result.data.display);
+      const bytes = Uint8Array.from(atob(result.data.audio), (char) => char.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: result.data.mime }));
+      const audio = new Audio(url);
+      const owner = me.current;
+      const finish = () => {
+        audio.pause();
+        audio.removeAttribute("src");
+        URL.revokeObjectURL(url);
+        if (playing?.owner === owner) playing = null;
+        setPhase("idle");
+      };
+      stopPlayback();
+      playing = { owner, stop: finish };
+      audio.onended = finish;
+      audio.onerror = finish;
+      setPhase("playing");
+      await audio.play().catch(() => {
+        finish();
+        setNotice("Playback was blocked. Tap Listen to play.");
+      });
+    } catch {
+      if (!request.signal.aborted) setNotice("Couldn't read this reply aloud.");
+      setPhase("idle");
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+      <Button type="button" variant="ghost" className="h-9 px-2" onClick={() => void listen()}
+        aria-label={phase === "idle" ? "Listen to this reply" : "Stop reading this reply"}>
+        {phase === "idle" ? <Volume2 aria-hidden="true" /> : <Square aria-hidden="true" />}
+        {phase === "loading" ? "Loading…" : phase === "playing" ? "Stop" : "Listen"}
+      </Button>
+      {caption && <span data-testid="speech-caption">{caption}</span>}
+      {notice && <span role="status">{notice}</span>}
+    </div>
+  );
+}

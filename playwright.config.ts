@@ -32,6 +32,10 @@ export default defineConfig({
         ENABLE_HINGLISH: process.env.ENABLE_HINGLISH ?? "",
         // Approved bonus G3 (P07.8): live tracking streams stay off unless a browser run opts in.
         ENABLE_TRACKING_STREAM: process.env.ENABLE_TRACKING_STREAM ?? "",
+        // Approved bonus B2 (P07.9): voice stays off unless a browser run opts in; browser runs
+        // use the local speech fixture and never spend Sarvam credits.
+        ENABLE_VOICE: process.env.ENABLE_VOICE ?? "",
+        VOICE_PROVIDER: "fixture",
       } : {}),
     } : { DATABASE_URL: "", DIRECT_DATABASE_URL: "" },
   },

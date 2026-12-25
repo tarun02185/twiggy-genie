@@ -7,6 +7,8 @@ import { PUT as putProfile } from "../../../src/app/api/profile/route";
 import { POST as cartAction } from "../../../src/app/api/cart/action/route";
 import { POST as orderAction } from "../../../src/app/api/orders/[id]/action/route";
 import { GET as orderEvents } from "../../../src/app/api/orders/[id]/events/route";
+import { POST as voiceSpeak } from "../../../src/app/api/voice/speak/route";
+import { POST as voiceTranscribe } from "../../../src/app/api/voice/transcribe/route";
 import { POST as create } from "../../../src/app/api/conversations/route";
 import { GET as detail } from "../../../src/app/api/conversations/[id]/route";
 import { POST as token } from "../../../src/app/api/eval/token/route";
@@ -56,6 +58,8 @@ export async function scenarioServer(beforeTool?: (name: string) => Promise<void
     if (path.startsWith("/api/auth/")) return req.method === "POST" ? authPost(req) : authGet(req);
     if (path === "/api/profile") return putProfile(req);
     if (path === "/api/cart/action") return cartAction(req);
+    if (path === "/api/voice/transcribe") return voiceTranscribe(req);
+    if (path === "/api/voice/speak") return voiceSpeak(req);
     const order = /^\/api\/orders\/([^/]+)\/(events|action)$/.exec(path);
     if (order) return (order[2] === "events" ? orderEvents : orderAction)(req, { params: Promise.resolve({ id: order[1] }) });
     if (path.startsWith("/api/conversations/")) return detail(req, { params: Promise.resolve({ id: path.split("/").at(-1)! }) });

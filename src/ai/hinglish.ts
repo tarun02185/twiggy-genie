@@ -162,7 +162,10 @@ const notFood = new Set([...hindiMarkers, ...englishMarkers, "koi", "kuch", "ach
 
 /** "Masala dosa dikhao", "do dosa mangwa do": a named food and nothing else, handled without a model. */
 export function hinglishFood(text: string): { order: boolean; quantity: number; query: string } | null {
-  const match = new RegExp("^(?:(?:mujhe|humein|hume) )?(?:" + N + " )?(.+?) (dikhao|dikhaiye|batao|chahiye|mangwa do|mangwao|mangao|order karo|order kar do)$").exec(normalize(text));
+  // A trailing exclusion ("..., moongfali nahi") is read separately as a restriction, never as the dish.
+  const verbs = "dikhao|dikhaiye|batao|chahiye|mangwa do|mangwao|mangao|order karo|order kar do";
+  const phrase = normalize(text).replace(new RegExp(" (" + verbs + ") (?:aur |lekin |par |but )?(?:[a-z]+ ){1,3}(?:nahi|ke bina|mat dalna|mat daalna)$"), " $1");
+  const match = new RegExp("^(?:(?:mujhe|humein|hume) )?(?:" + N + " )?(.+?) (" + verbs + ")$").exec(phrase);
   if (!match || mealWords.test(match[2])) return null;
   const words = match[2].split(" ");
   if (!words.every((word) => /^[a-z]{2,}$/.test(word) && !notFood.has(word) && !(word in hindiCounts) && !(word in hindiOrdinals))) return null;

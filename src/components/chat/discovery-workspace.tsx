@@ -15,7 +15,9 @@ import { LiveReceipt } from "../orders/live-receipt";
 import type { Order } from "../../contracts/checkout";
 import { Button } from "../ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
+import { ListenButton, stopPlayback } from "./listen-button";
 import { MenuDrawer } from "./menu-drawer";
+import { VoiceInput } from "./voice-input";
 import { OfferCarousel, type OfferActions } from "./offer-carousel";
 
 type Thread = { id: string; title: string };
@@ -40,8 +42,10 @@ async function createThread(reuseEmpty = false) {
   return await response.json() as { id: string; revision: number };
 }
 
-function Message({ turn, latest, listActive, swapping, actions, onAction }: {
+function Message({ turn, latest, listActive, swapping, actions, onAction, listenIn }: {
   turn: PublicTurn; latest: boolean; listActive: boolean; swapping: boolean; actions: OfferActions; onAction: (action: ChatAction) => void;
+  /** With voice on: the conversation whose completed replies offer Listen. */
+  listenIn?: string | null;
 }) {
   const offers = turn.result?.offers ?? [];
   const suggested = latest && turn.status !== "running" ? turn.result?.actions ?? [] : [];
@@ -52,6 +56,7 @@ function Message({ turn, latest, listActive, swapping, actions, onAction }: {
         && <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-secondary px-4 py-3 select-text">{turn.user_text}</p>}
       {/* Replies are copied with ordinary text selection; there is no per-message copy control. */}
       {turn.assistant_text && <p className="min-w-0 whitespace-pre-wrap break-words select-text">{turn.assistant_text}</p>}
+      {listenIn && turn.assistant_text && turn.status === "complete" && <ListenButton conversationId={listenIn} turnId={turn.id} />}
       {!turn.assistant_text && turn.result?.error && <p className="text-destructive select-text">{turn.result.error.message}</p>}
       {suggested.length > 0 && (
         <div className="flex flex-wrap gap-2" aria-label="Suggested next steps">
@@ -148,8 +153,8 @@ function CartSummary({ cart, disabled, stale, edit, notice, profileBudget, repla
 
 const welcomeText = "Suggestions for you";
 
-export function DiscoveryWorkspace({ profile, initial, threads, welcome = false, liveTracking = false }: {
-  profile: Profile; initial: ConversationDetail | null; threads: Thread[]; welcome?: boolean; liveTracking?: boolean;
+export function DiscoveryWorkspace({ profile, initial, threads, welcome = false, liveTracking = false, voice = false }: {
+  profile: Profile; initial: ConversationDetail | null; threads: Thread[]; welcome?: boolean; liveTracking?: boolean; voice?: boolean;
 }) {
   const router = useRouter();
   const [detail, setDetail] = useState(initial);
@@ -170,6 +175,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
   const rememberStage = useCallback((stage: { id: string; stage: number } | null) => { displayedStage.current = stage; }, []);
   const [lastOrderId, setLastOrderId] = useState(initial?.state.lastOrderId ?? null);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+  // P07.9: the signed reference of a voice draft in the composer. It stays with the text through
+  // edits and retries, and is dropped when the composer is cleared or the message is accepted.
+  const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const composer = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => stopPlayback, []);
   const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
   const retry = useRef<{ roomId: string; revision: number; clientId: string; text: string } | null>(null);
@@ -245,6 +255,24 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
     return () => window.clearTimeout(timer);
   });
 
+  async function ensureRoom() {
+    if (roomId) return roomId;
+    const room = await createThread(true);
+    setRoomId(room.id);
+    if (window.location.pathname === "/genie") window.history.replaceState(null, "", `/genie/${room.id}`);
+    return room.id;
+  }
+
+  function acceptVoiceDraft(text: string, reference: string, uncertain: boolean) {
+    // Added to whatever is in the composer, never over it; nothing is sent until Send.
+    const kept = Boolean(composer.current?.value.trim());
+    setDraft((current) => current.trim() ? current.trimEnd() + " " + text : text);
+    setVoiceDraft(reference);
+    setNotice(uncertain ? "I wasn't sure I heard that right. Check the text before sending."
+      : kept ? "Added what you said after your text. Check it, then press Send." : "Check the text, then press Send.");
+    composer.current?.focus();
+  }
+
   async function newChat() {
     try {
       const room = await createThread();
@@ -291,7 +319,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
 
       const stage = displayedStage.current;
       let decision: { review_id: string; stage_nonce: string } | undefined;
-      if (!override && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
+      const spoken = !override && voiceDraft ? voiceDraft : null;
+      // A voice draft never carries a typed approval: only the review's buttons approve it.
+      if (!override && !spoken && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
         const challenge = await fetch(`/api/reviews/${stage.id}/challenge`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
           body: JSON.stringify({ stage: stage.stage }),
@@ -301,7 +331,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
       }
       const response = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
-        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text, ...decision,
+        body: JSON.stringify({ conversation_id: id, client_id: clientId, revision, text, ...decision, ...(spoken && { voice_draft: spoken }),
           ...(override?.selection && { selection: override.selection }),
         }),
       });
@@ -309,6 +339,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         const result = await response.json();
         // An automatic welcome that is no longer wanted (the thread already started) is dropped quietly.
         if (welcomeTurn) { setPending(null); return; }
+        if (result.error?.code === "VOICE_DRAFT_EXPIRED") setVoiceDraft(null);
         setNotice(result.error?.message ?? "Could not send that message.");
         setPending(null);
         if (override?.restore) setDraft(text);
@@ -319,7 +350,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         switch (event.name) {
           case "accepted":
             accepted = true;
-            if (!override) setDraft("");
+            if (!override) { setDraft(""); setVoiceDraft(null); }
             setPending((turn) => turn && { ...turn, id: event.data.turn_id });
             break;
           case "tool":
@@ -500,6 +531,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         <div className="min-w-0 flex-1 space-y-6" aria-live="polite" aria-busy={busy}>
           {turns.map((turn) => (
             <Message key={turn.id} turn={turn} latest={turn.id === turns.at(-1)?.id} listActive={turn.id === latestListTurn} actions={offerActions} onAction={runAction}
+              listenIn={voice && turn.id !== pending?.id ? roomId : null}
               swapping={Boolean(replacing) && turn.id === latestListTurn && turn.result?.list?.replacing?.dish_id === replacing?.dishId} />
           ))}
           {reviewId && <ReviewCard key={reviewId + ":" + detail?.revision} id={reviewId} onStage={rememberStage} onClose={() => setReviewId(null)}
@@ -523,7 +555,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         )}
         <form className="mt-6 rounded-2xl border border-input p-3" onSubmit={send}>
           <label htmlFor="genie-message" className="sr-only">Message Genie</label>
-          <textarea id="genie-message" aria-describedby="discovery-privacy" value={draft} onChange={(event) => setDraft(event.target.value)}
+          <textarea id="genie-message" ref={composer} aria-describedby="discovery-privacy" value={draft}
+            onChange={(event) => { setDraft(event.target.value); if (!event.target.value.trim()) setVoiceDraft(null); }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -535,10 +568,15 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
             <p role="status" className="text-sm text-muted-foreground">
               {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" : "")}
             </p>
-            {busy && !welcoming ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
-              : <Button className="h-11" type="submit" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" /> Send</Button>}
+            <div className="flex items-center gap-2">
+              {voice && <VoiceInput disabled={busy || running} ensureRoom={ensureRoom} onNotice={setNotice}
+                onStart={() => { stopPlayback(); displayedStage.current = null; }} onDraft={acceptVoiceDraft} />}
+              {busy && !welcoming ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
+                : <Button className="h-11" type="submit" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" /> Send</Button>}
+            </div>
           </div>
           <p id="discovery-privacy" className="mt-2 text-xs text-muted-foreground">Chat text may be sent to Google Gemini, or Groq as a backup, to understand your request. Recognized personal details are removed first.</p>
+          {voice && <p id="voice-privacy" className="mt-1 text-xs text-muted-foreground">Voice recordings are sent to Sarvam to turn them into text. You can edit the text before sending; a voice message never approves an order.</p>}
         </form>
       </main>
       <div className="space-y-2">

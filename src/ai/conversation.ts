@@ -144,10 +144,11 @@ function spiceWords(prefer: Preferences | undefined) {
 }
 
 export async function runConversation(context: ChatContext, claim: Claim, input: ChatInput, text: string,
-  emit: (event: ToolTrace) => void, signal: AbortSignal) {
+  emit: (event: ToolTrace) => void, signal: AbortSignal, provenance: { voice: boolean } = { voice: false }) {
   const state = structuredClone(claim.state);
   const output: ChatResult = { offers: [], cart: null, error: null };
   const usage: ToolUsage = { models: [] };
+  if (provenance.voice) usage.input = "voice";
   const profile = { diet: context.diet, allergens: context.allergens };
   const notes: string[] = [];
   let remind = false;
@@ -1004,6 +1005,15 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const hiAssent = hinglish && !selection && /^(?:haan|haa|han|ji|ji haan|haan ji|theek hai|thik hai|chalega|haan kar do)[.!]?$/i.test(text.trim());
     const yes = affirmative.test(text) || selection?.kind === "action" && selection.ref === "approve";
     const no = negative.test(text) || hiDecline || selection?.kind === "action" && selection.ref === "decline";
+    // P07.9: a voice draft never approves or confirms anything, even after editing and Send.
+    // The question stays open for the on-screen buttons (and typed replies in the typed flow).
+    const confirming = active && (active.kind === "switch" || active.kind === "revise_limit" || active.kind === "cancel");
+    if (provenance.voice && (confirming || state.reviewId) && (affirmative.test(text) || hiAssent
+      || /^(?:yes|yeah|yep|ok(?:ay)?|sure|haan?|haa|ji|theek hai|thik hai|chalega)\b/i.test(text.trim())
+      || /\b(?:approve\w*|confirm\w*|place (?:the |my |this )?order|go ahead)\b/i.test(text))) {
+      return end(say("I can't confirm anything from a voice message. Please use the buttons on screen" + (state.reviewId ? " in your order review" : "") + " to confirm.",
+        "Voice message se main kuch confirm nahi karta. Confirm karne ke liye screen par button dabaiye."));
+    }
     if (input.review_id || input.stage_nonce) {
       if (context.mode !== "web" || active || input.review_id !== state.reviewId || !input.review_id || !input.stage_nonce || !(affirmative.test(text) || negative.test(text))) {
         throw new CommerceError("STAGE_INVALID", "Use the active order review to confirm or decline.");

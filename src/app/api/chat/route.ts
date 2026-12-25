@@ -5,6 +5,7 @@ import { claimTurn, finishTurn, saveUncertainAttempt } from "../../../db/reposit
 import { ChatError, chatProblem, getChatContext } from "../../../server/chat-context";
 import { problem, readJson } from "../../../server/http";
 import { consumeRateWindow } from "../../../server/rate";
+import { verifyVoiceDraft, voiceEnabled } from "../../../server/voice";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -62,6 +63,18 @@ export async function POST(request: Request): Promise<Response> {
     if (input.selection && !["menu", "choice", "more", "replace", "action", "welcome"].includes(input.selection.kind)) {
       throw new ChatError(422, "ACTION_UNAVAILABLE", "Choose an available conversation action.");
     }
+    // P07.9: a voice draft is recognised on the server and can never carry an approval.
+    let voice = false;
+    if (input.voice_draft !== undefined) {
+      if (context.mode !== "web" || !voiceEnabled()) throw new ChatError(422, "VOICE_UNAVAILABLE", "Voice is unavailable. Send your message as text.");
+      if (input.review_id !== undefined || input.stage_nonce !== undefined || input.selection !== undefined) {
+        throw new ChatError(422, "VOICE_APPROVAL_REFUSED", "A voice message can't confirm an order. Use the buttons on the order review.");
+      }
+      if (!verifyVoiceDraft(input.voice_draft, context, input.conversation_id)) {
+        throw new ChatError(422, "VOICE_DRAFT_EXPIRED", "That voice draft has expired. Check the text and send it again.");
+      }
+      voice = true;
+    }
     const limit = await consumeRateWindow(context.db, "chat", context.ownerId, 20);
     if (!limit.allowed) return problem(429, "RATE_LIMITED", "Try again after the current window.", { "Retry-After": String(limit.retryAfter) });
     const text = safeUserText(input.text, context.address);
@@ -77,7 +90,7 @@ export async function POST(request: Request): Promise<Response> {
       const outcome = await runConversation(context, claim, input, text, (event) => {
         tools.push(event);
         emit("tool", event);
-      }, signal).catch(async (error: unknown) => {
+      }, signal, { voice }).catch(async (error: unknown) => {
         if (error instanceof UncertainEdit) {
           await saveUncertainAttempt(context, claim.turn, tools, error.usage);
           return null;

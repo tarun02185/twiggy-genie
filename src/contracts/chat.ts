@@ -10,6 +10,9 @@ export const chatInput = z.strictObject({
   text: z.string().max(2_000).trim().min(1),
   review_id: z.uuid().optional(),
   stage_nonce: z.string().max(256).optional(),
+  // P07.9: the signed voice draft reference from /api/voice/transcribe. It marks the text as
+  // voice-originated (never an approval) and cannot be combined with review fields.
+  voice_draft: z.string().min(16).max(600).optional(),
   selection: z.strictObject({
     kind: z.enum(["menu", "more", "choice", "switch", "revise_limit", "cancel", "replace", "action", "welcome"]),
     ref: z.string().min(1).max(100),
@@ -145,6 +148,8 @@ export const toolUsage = z.strictObject({
     outcome: z.enum(["ok", "invalid_proposal", "http_error", "timeout", "unavailable", "unconfigured"]).optional(),
     http_status: z.number().int().min(100).max(599).optional(),
   })),
+  // P07.9: set when the turn's text came from a voice draft.
+  input: z.literal("voice").optional(),
 });
 
 export type ChatInput = z.output<typeof chatInput>;

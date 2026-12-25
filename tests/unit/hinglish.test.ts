@@ -238,3 +238,11 @@ it("never turns a negated spice wish into a spicy filter, in either language", (
   }
   for (const text of ["something spicy", "teekha wala dikhao", "masaledar chahiye"]) expect(discoveryConstraints(text).hard.min_spice, text).toBe(4);
 });
+
+it("P07.9: a trailing exclusion keeps the order and quantity, and is read as a restriction", () => {
+  expect(hinglishFood("Do dosa mangwa do, moongfali nahi")).toEqual({ order: true, quantity: 2, query: "dosa" });
+  expect(discoveryConstraints("Do dosa mangwa do, moongphali nahi").hard.avoid).toContain("peanut");
+  expect(hinglishFood("masala dosa dikhao, paneer ke bina")).toEqual({ order: false, quantity: 1, query: "masala dosa" });
+  expect(hinglishFood("dosa nahi chahiye")).toBeNull();
+  expect(hinglishFood("paneer nahi")).toBeNull();
+});
