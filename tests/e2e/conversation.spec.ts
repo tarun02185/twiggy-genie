@@ -152,4 +152,83 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     await expect(page.getByRole("list", { name: "Matching dishes" }).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
+
+  // P07.7: messages have no Copy button; the browser's own selection and Ctrl+C copy exactly
+  // what was selected, never the sidebar, cart or composer. Checked through the real clipboard.
+  test("copies selected conversation text with native selection on desktop and mobile", async ({ page, baseURL, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL! });
+    await register(page, baseURL!);
+    await openGenie(page);
+    const prompt = "Show me carousel curry";
+    await page.getByLabel("Message Genie").fill(prompt);
+    const response = page.waitForResponse((r) => r.url().endsWith("/api/chat") && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    expect(await (await response).text()).toContain("event: done");
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /copy message/i })).toHaveCount(0);
+
+    const asked = page.getByText(prompt, { exact: true }).last();
+    const reply = page.getByText(/^Here are /).last();
+    const replyText = (await reply.textContent())!;
+    const clipboard = async () => {
+      await page.keyboard.press("ControlOrMeta+C");
+      return (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n");
+    };
+    // Screen point of a character offset inside an element's text, for a real mouse drag.
+    const point = (target: typeof asked, offset: number) => target.evaluate((element, at) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && at > node.textContent!.length) { at -= node.textContent!.length; node = walker.nextNode(); }
+      const range = document.createRange();
+      range.setStart(node!, Math.min(at, node!.textContent!.length));
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left, y: rect.top + rect.height / 2 };
+    }, offset);
+    const drag = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 10 });
+      await page.mouse.up();
+    };
+    const excludes = (text: string) => {
+      for (const marker of ["Review order", "Chat text may be sent", "Message Genie", "Tell Genie what"]) expect(text).not.toContain(marker);
+    };
+
+    async function check(label: string) {
+      // A partial phrase inside the prompt.
+      const word = "carousel";
+      const at = prompt.indexOf(word);
+      await asked.scrollIntoViewIfNeeded();
+      await drag(await point(asked, at), await point(asked, at + word.length));
+      expect(await clipboard(), label + " partial").toBe(word);
+      // The full prompt and the full reply.
+      await asked.click({ clickCount: 3 });
+      expect((await clipboard()).trim(), label + " prompt").toBe(prompt);
+      await reply.scrollIntoViewIfNeeded();
+      await reply.click({ clickCount: 3 });
+      expect((await clipboard()).trim(), label + " reply").toBe(replyText.trim());
+      // One drag across the prompt and the reply.
+      await asked.scrollIntoViewIfNeeded();
+      await drag(await point(asked, 0), await point(reply, replyText.length));
+      const both = await clipboard();
+      expect(both, label + " drag").toContain(prompt);
+      expect(both, label + " drag").toContain(replyText.trim());
+      excludes(both);
+    }
+
+    await expect(page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) })).toBeVisible();
+    await check("desktop");
+    // After the full menu drawer opens and closes, selection still works.
+    await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("button", { name: "View menu" }).first().click();
+    await expect(page.getByText(`${shop} has 15 dishes; 14 fit vegetarian.`)).toBeVisible();
+    await page.getByRole("button", { name: "Browse full menu" }).last().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await check("after drawer");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await check("mobile");
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, Check, Copy, Plus, ShoppingBasket, Square } from "lucide-react";
+import { ArrowUp, Plus, ShoppingBasket, Square } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -38,16 +38,6 @@ async function createThread(reuseEmpty = false) {
   return await response.json() as { id: string; revision: number };
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <Button variant="ghost" size="icon-sm" aria-label={copied ? "Copied" : "Copy message"} className="text-muted-foreground"
-      onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1_500); }).catch(() => {}); }}>
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-    </Button>
-  );
-}
-
 function Message({ turn, latest, listActive, swapping, actions, onAction }: {
   turn: PublicTurn; latest: boolean; listActive: boolean; swapping: boolean; actions: OfferActions; onAction: (action: ChatAction) => void;
 }) {
@@ -58,12 +48,8 @@ function Message({ turn, latest, listActive, swapping, actions, onAction }: {
       {/* Welcome suggestions open the chat without a typed message. */}
       {turn.user_text && !turn.result?.list?.welcome
         && <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-secondary px-4 py-3 select-text">{turn.user_text}</p>}
-      {turn.assistant_text && (
-        <div className="group flex items-start gap-1">
-          <p className="min-w-0 flex-1 whitespace-pre-wrap break-words select-text">{turn.assistant_text}</p>
-          <CopyButton text={turn.assistant_text} />
-        </div>
-      )}
+      {/* Replies are copied with ordinary text selection; there is no per-message copy control. */}
+      {turn.assistant_text && <p className="min-w-0 whitespace-pre-wrap break-words select-text">{turn.assistant_text}</p>}
       {!turn.assistant_text && turn.result?.error && <p className="text-destructive select-text">{turn.result.error.message}</p>}
       {suggested.length > 0 && (
         <div className="flex flex-wrap gap-2" aria-label="Suggested next steps">
@@ -550,7 +536,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
             {busy && !welcoming ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
               : <Button className="h-11" type="submit" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" /> Send</Button>}
           </div>
-          <p id="discovery-privacy" className="mt-2 text-xs text-muted-foreground">Chat text may be sent to Groq for discovery.</p>
+          <p id="discovery-privacy" className="mt-2 text-xs text-muted-foreground">Chat text may be sent to Google Gemini, or Groq as a backup, to understand your request. Recognized personal details are removed first.</p>
         </form>
       </main>
       <div className="space-y-2">
