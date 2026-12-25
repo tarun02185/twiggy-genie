@@ -11,6 +11,8 @@ import type { Allergen, City, Diet } from "../../contracts/identity";
 import { readChatStream } from "../../lib/chat-stream";
 import { SignOut } from "../account/sign-out";
 import { ReviewCard } from "../checkout/review-card";
+import { LiveReceipt } from "../orders/live-receipt";
+import type { Order } from "../../contracts/checkout";
 import { Button } from "../ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 import { MenuDrawer } from "./menu-drawer";
@@ -146,8 +148,8 @@ function CartSummary({ cart, disabled, stale, edit, notice, profileBudget, repla
 
 const welcomeText = "Suggestions for you";
 
-export function DiscoveryWorkspace({ profile, initial, threads, welcome = false }: {
-  profile: Profile; initial: ConversationDetail | null; threads: Thread[]; welcome?: boolean;
+export function DiscoveryWorkspace({ profile, initial, threads, welcome = false, liveTracking = false }: {
+  profile: Profile; initial: ConversationDetail | null; threads: Thread[]; welcome?: boolean; liveTracking?: boolean;
 }) {
   const router = useRouter();
   const [detail, setDetail] = useState(initial);
@@ -167,6 +169,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
   const displayedStage = useRef<{ id: string; stage: number } | null>(null);
   const rememberStage = useCallback((stage: { id: string; stage: number } | null) => { displayedStage.current = stage; }, []);
   const [lastOrderId, setLastOrderId] = useState(initial?.state.lastOrderId ?? null);
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
   const cartLock = useRef(false);
   const active = useRef<AbortController | null>(null);
   const retry = useRef<{ roomId: string; revision: number; clientId: string; text: string } | null>(null);
@@ -336,6 +339,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
             break;
           case "order":
             setLastOrderId(event.data.order.order_id);
+            setPlacedOrder(event.data.order);
             break;
           case "error":
             if (event.data.code === "STALE_CONVERSATION") setNotice("The conversation changed. Review the latest messages.");
@@ -498,9 +502,6 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
             <Message key={turn.id} turn={turn} latest={turn.id === turns.at(-1)?.id} listActive={turn.id === latestListTurn} actions={offerActions} onAction={runAction}
               swapping={Boolean(replacing) && turn.id === latestListTurn && turn.result?.list?.replacing?.dish_id === replacing?.dishId} />
           ))}
-          {lastOrderId && <p className="rounded-lg border border-border p-3">
-            Order placed. <Link href={`/orders/${lastOrderId}`} className="font-semibold text-primary underline">Track order</Link>
-          </p>}
           {reviewId && <ReviewCard key={reviewId + ":" + detail?.revision} id={reviewId} onStage={rememberStage} onClose={() => setReviewId(null)}
             onPlaced={(id) => { setLastOrderId(id); void refreshCart(); }} />}
           {!detail?.turns.length && !pending && (
@@ -512,6 +513,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
             </section>
           )}
         </div>
+        {lastOrderId && <div className="mt-6"><LiveReceipt key={lastOrderId} id={lastOrderId} placed={placedOrder} live={liveTracking} /></div>}
         {replacing && (
           <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary bg-secondary p-3 text-sm">
             <span>Replacing <strong>{replacing.quantity} × {replacing.name}</strong>. Pick a replacement above, or keep it.</span>

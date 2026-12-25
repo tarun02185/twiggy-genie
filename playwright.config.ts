@@ -30,6 +30,8 @@ export default defineConfig({
         TWIGGY_TEST_CLOCK: process.env.TWIGGY_TEST_CLOCK ?? "",
         // Approved bonus B1 (P07.7): Hinglish stays off unless a browser run opts in.
         ENABLE_HINGLISH: process.env.ENABLE_HINGLISH ?? "",
+        // Approved bonus G3 (P07.8): live tracking streams stay off unless a browser run opts in.
+        ENABLE_TRACKING_STREAM: process.env.ENABLE_TRACKING_STREAM ?? "",
       } : {}),
     } : { DATABASE_URL: "", DIRECT_DATABASE_URL: "" },
   },

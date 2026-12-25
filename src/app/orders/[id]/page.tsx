@@ -9,6 +9,7 @@ import { profiles } from "../../../db/schema";
 import { accountEntry } from "../../../lib/account-navigation";
 import { readBrowserAccount } from "../../../server/browser-account";
 import { browserOrderAction } from "../../../server/browser-orders";
+import { trackingStreamEnabled } from "../../../server/order-events";
 
 export const dynamic = "force-dynamic";
 
@@ -26,5 +27,5 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   const title = await readOrderTitle(db, owner.id, id.data);
   if (!title) notFound();
   const order = await browserOrderAction({ db, ownerId: owner.id, sessionId: account.principal.sessionId }, id.data, { action: "track" });
-  return <AccountFrame title={title} wide><OrderTracker initial={order} /></AccountFrame>;
+  return <AccountFrame title={title} wide><OrderTracker initial={order} live={trackingStreamEnabled()} /></AccountFrame>;
 }
