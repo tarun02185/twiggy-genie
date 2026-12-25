@@ -6,6 +6,8 @@ import { getDatabase } from "../../../src/db/client";
 import { cartItems, carts, dishes, restaurants } from "../../../src/db/schema";
 import { testDatabaseUrl } from "../database";
 import { resetSignupWindow } from "../recommend/support";
+import { decideReview } from "../../../src/commerce/checkout";
+import { identity } from "../recommend/support";
 import { scenarioServer } from "./http";
 
 vi.mock("../../../src/ai/discovery-workflow", async (original) => {
@@ -59,6 +61,42 @@ describe.skipIf(!testDatabaseUrl)("P07.7 English and Hinglish workflow", { timeo
     await db.delete(restaurants).where(eq(restaurants.id, shopId));
     await resetSignupWindow();
     await http?.close();
+  });
+
+  it("invalidates an earlier challenge if a newly mentioned allergy remains unresolved", async ({ skip }) => {
+    if (!seeded) skip();
+    const owner = await http.web({ city: "Mumbai", diet: "jain", allergens: ["gluten"] });
+    expect((await owner.cart("add", { expected_version: 0, dish_id: "D1532", quantity: 1 })).data?.items).toHaveLength(1);
+    const id = (await owner.send("checkout")).state.reviewId!;
+    const actor = { ...await identity(owner.email), db: getDatabase() };
+    const challenge = await decideReview(actor, id, 1);
+    await owner.send("I'm allergic to nuts");
+    expect((await owner.send("Cancel")).state.caution).toBeTruthy();
+    await expect(decideReview(actor, id, 1, { nonce: challenge.stage_nonce!, value: "approve" }))
+      .rejects.toMatchObject({ code: "PREVIEW_STALE" });
+  });
+
+  it("preserves hard restrictions through budget changes and rejects negated changes", async () => {
+    const owner = await http.web({ city: "Chennai", diet: "nonveg", allergens: [] });
+    const limited = await owner.send("Set my budget to 600, no eggs");
+    expect(limited.state.hard).toMatchObject({ max_total: 600, avoid: ["egg"] });
+    expect((await owner.send("Don't raise my budget to 800")).state.hard.max_total).toBe(600);
+    expect((await owner.send("Keep it within 30 minutes")).state.hard).toMatchObject({ max_total: 600, max_eta: 30 });
+  });
+
+  it("only removes a populated cart's budget when this thread owns it", async () => {
+    for (const external of [true, false]) {
+      const owner = await http.web({ city: "Chennai", diet: "veg", allergens: [] });
+      await owner.send("Set my budget to 600");
+      const item = await owner.cart("add", { expected_version: 0, dish_id: fixtureIds[0], quantity: 1 });
+      expect(item.data?.limit_inr).toBe(600);
+      const { ownerId } = await identity(owner.email);
+      if (external) await getDatabase().update(carts).set({ capThreadId: null }).where(eq(carts.ownerId, ownerId));
+      await owner.send("Remove the budget for this order");
+      const [saved] = await getDatabase().select().from(carts).where(eq(carts.ownerId, ownerId));
+      expect(saved.hard).toEqual(external ? { max_total: 600 } : {});
+      expect(saved.version).toBe(external ? 1 : 2);
+    }
   });
 
   it("runs a Hinglish journey through the same commerce checks, with exact numbers and no model calls", async ({ skip }) => {

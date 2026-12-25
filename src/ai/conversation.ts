@@ -102,12 +102,14 @@ export function dishExclusions(text: string): { exclude: string[]; rest: string 
   };
   // Hinglish negates after the dish: "aaj dosa nahi", "biryani ke alawa", "paneer mat".
   const hinglish = text.replace(/\b((?:[a-z]+ ){0,2}[a-z]+)\s+(?:nahi|nahin|nhi|mat|ke alawa|ke siwa|chhod ke|chhodkar)\b/gi, (whole, phrase: string) => {
+    if (discoveryConstraints(whole).hard.avoid?.length) return whole;
     const hit = known(phrase);
     if (!hit) return whole;
     exclude.push(hit.found);
     return " " + hit.kept + " ";
   });
   const rest = hinglish.replace(/\b(?:no|not|without|except|other than|anything but|nothing but|skip|bina)\s+(?:any\s+|more\s+)?((?:[a-z]+[- ]?){1,3}?)(?=\s*(?:today|tonight|now|this time|please|for now|[,.!?;]|$|\s(?:something|anything|instead|but|and|or)\b))/gi, (whole, phrase: string) => {
+    if (discoveryConstraints(whole).hard.avoid?.length) return whole;
     const words = normalizedName(phrase).split(" ");
     for (let size = words.length; size > 0; size--) {
       const candidate = words.slice(0, size).join(" ").replace(/s$/, "");
@@ -1086,7 +1088,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Explicit price-limit revisions come before search parsing so "budget to 600" is never read as a new search cap.
     // A limit inside a condition is checked once against the cart; it never revises the budget.
     const revisionIntent = fromButton || hasCondition(text) ? null : budgetIntent(text);
-    if (revisionIntent && state.pending?.kind !== "restriction") return await handleBudget(revisionIntent);
+
 
     // "No dosa today": a dish exclusion for this request only, never an allergy or a saved preference.
     const exclusion = (personal || hinglish) && !fromButton ? dishExclusions(text) : { exclude: [], rest: text };
@@ -1096,7 +1098,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const originBefore = state.budgetOrigin;
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
     // A limit inside a condition ("if the total stays under 500") belongs to that condition, never the budget.
-    if (hasCondition(text)) delete parsed.hard.max_total;
+    if (hasCondition(text) || revisionIntent) delete parsed.hard.max_total;
+    const deniedBudget = /\b(?:don'?t|do not|never|mat)\b.*\b(?:budget|limit|cap)\b/i.test(text.replaceAll("’", "'"));
+    if (deniedBudget) delete parsed.hard.max_total;
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
       state.pending = { kind: "restriction", question: parsed.clarify, ...expiry() };
@@ -1120,6 +1124,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     const hot = parsed.hard.min_spice === 4 && spicyWords.test(text);
     if (hot) delete parsed.hard.min_spice;
+    if ((revisionIntent || deniedBudget) && state.pending?.kind !== "restriction") {
+      state.hard = mergeRestrictions(state.hard, parsed.hard);
+      if (deniedBudget || !revisionIntent) return end(say("I've kept your current budget.", "Aapka budget wahi rakha hai."));
+      return await handleBudget(revisionIntent);
+    }
     if (parsed.hard.max_total !== undefined && state.hard.max_total !== undefined && parsed.hard.max_total > state.hard.max_total) {
       if (context.mode !== "web") return end(say("Your earlier limit of " + rupees(state.hard.max_total) + " still applies. Which cheaper dish would you like?", "Aapki pehle wali " + rupees(state.hard.max_total) + " ki limit abhi bhi lagu hai. Kaunsi sasti dish chahiye?"));
       state.pending = { ...expiry(), kind: "revise_limit", id: randomUUID(), sessionId: context.sessionId, amount: parsed.hard.max_total, key: "max_total" };
@@ -1411,7 +1420,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
           return await swapTo(state.replace!.dishId, visible.find((item) => item.id === found.ids[0])!);
         }
         if (found.kind === "found") {
-          const picks = found.ids.map((id) => visible.find((item) => item.id === id)!).slice(0, 5);
+          if (found.ids.length > 5) return end(say("I can add up to five dishes together. Which ones should I add?", "Ek baar mein paanch dishes tak daal sakta hoon. Kaun si daalun?"));
+          const picks = found.ids.map((id) => visible.find((item) => item.id === id)!);
           if (new Set(picks.map((pick) => pick.restaurant_id)).size > 1) {
             return end(joinWords(picks.map((pick) => pick.name + " (" + pick.restaurant + ")")) + " are from different restaurants, and a cart holds dishes from one restaurant. Which one would you like?");
           }

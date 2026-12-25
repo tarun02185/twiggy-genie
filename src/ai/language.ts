@@ -52,6 +52,7 @@ const amount = "(?:₹|rs\\.?|inr)?\\s*(\\d{1,7}(?:,\\d{3})*)\\s*(?:rupees|rs|in
  */
 export function budgetIntent(text: string): BudgetIntent | null {
   const clean = text.toLowerCase().replace(/[’']/g, "'").trim();
+  if (/\b(?:don'?t|do not|never|mat)\s+(?:ever\s+)?(?:increase|raise|change|bump|extend|set|update|remove|drop|clear|forget|ignore|lift|cancel)\b/.test(clean)) return null;
   const perItem = /\b(?:per (?:item|dish|plate|serving|portion)|each|a dish|per unit|apiece)\b/.test(clean);
   if (/\b(?:remove|drop|clear|forget|ignore|lift|scrap|cancel|get rid of|no longer need|don't need|do not need)\b.{0,25}\b(?:budget|price limit|spending limit|price cap|limit|cap)\b/.test(clean)
     || /^(?:no|without (?:a|any)) (?:budget|price limit|limit)\b/.test(clean) || /\bbudget (?:doesn't|does not|don't) matter\b/.test(clean)) {
@@ -65,7 +66,7 @@ export function budgetIntent(text: string): BudgetIntent | null {
     ?? value(new RegExp("^(?:make it|let's say|lets say|say)\\s+" + amount + "\\s*(?:instead|budget|limit)\\b").exec(clean));
   if (raise !== undefined && Number.isSafeInteger(raise)) return { kind: "set", key: perItem ? "max_price" : "max_total", amount: raise };
   const below = new RegExp("\\b(?:keep|stay|keep it|keep everything|keep each|everything|each dish|dishes)\\b.{0,20}\\b(under|below|less than|within|up to|upto|at most|max)\\s*" + amount).exec(clean);
-  if (below) {
+  if (below && !/^\s*min(?:ute)?s?\b/.test(clean.slice(below.index + below[0].length))) {
     const limit = Number(below[2].replace(/,/g, "")) - (/^(?:under|below|less than)$/.test(below[1]) ? 1 : 0);
     if (limit >= 0) return { kind: "set", key: perItem ? "max_price" : "max_total", amount: limit };
   }

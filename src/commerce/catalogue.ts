@@ -8,12 +8,14 @@ export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type Profile = typeof profiles.$inferSelect;
 export const readOnly = { accessMode: "read only", isolationLevel: "repeatable read" } as const;
 
-export async function cityRestaurants(tx: Transaction, city: Profile["city"]) {
-  return tx.select({
+export async function cityRestaurants(tx: Transaction, city: Profile["city"], lock = false) {
+  const query = tx.select({
     restaurant_id: restaurants.id, name: restaurants.name, city: restaurants.city, cuisine: restaurants.cuisine,
     rating: restaurants.rating, is_open: restaurants.isOpen, price_band: restaurants.priceBand,
     lat: restaurants.lat, lng: restaurants.lng,
   }).from(restaurants).where(eq(restaurants.city, city)).orderBy(restaurants.id);
+  // The city centroid can depend on every shop. Only writes need a stable origin.
+  return lock ? query.for("share") : query;
 }
 
 export function cityOrigin(profile: Profile, shops: Awaited<ReturnType<typeof cityRestaurants>>) {
@@ -24,8 +26,8 @@ export function cityOrigin(profile: Profile, shops: Awaited<ReturnType<typeof ci
   };
 }
 
-export async function cityDishes(tx: Transaction, profile: Profile, restaurantId?: string, includeClosed = false) {
-  const shops = await cityRestaurants(tx, profile.city);
+export async function cityDishes(tx: Transaction, profile: Profile, restaurantId?: string, includeClosed = false, lock = false) {
+  const shops = await cityRestaurants(tx, profile.city, lock);
   const origin = cityOrigin(profile, shops);
   const restaurants = new Map<string, { restaurant: Restaurant; travel: number }>();
   for (const { lat, lng, ...restaurant } of shops) {
@@ -34,7 +36,8 @@ export async function cityDishes(tx: Transaction, profile: Profile, restaurantId
     }
   }
   const ids = [...restaurants].filter(([, row]) => includeClosed || row.restaurant.is_open).map(([id]) => id);
-  const rows = ids.length ? await tx.select().from(dishes).where(inArray(dishes.restaurantId, ids)) : [];
+  const query = tx.select().from(dishes).where(inArray(dishes.restaurantId, ids));
+  const rows = ids.length ? await (lock ? query.orderBy(dishes.id).for("share") : query) : [];
   return { restaurants, rows };
 }
 

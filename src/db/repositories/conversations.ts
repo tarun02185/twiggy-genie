@@ -306,7 +306,9 @@ export function finishTurn(context: ChatContext, turn: TurnRow, result: {
       assistantText: "Your profile or cart changed during the search. Try again with the current settings.",
       output: { offers: [], cart: null, error: { code: "STALE_CONTEXT", message: "Review your current settings and try again.", retryable: false } },
       state: { ...initialState({ profileRevision: current.profileRevision, cartVersion: currentCartVersion }), hard: result.state.hard,
-        soft: result.state.soft, lastOrderId: result.state.lastOrderId },
+        soft: result.state.soft, lastOrderId: result.state.lastOrderId, locale: result.state.locale,
+          caution: result.state.caution, budgetOrigin: result.state.budgetOrigin,
+          pending: result.state.pending?.kind === "restriction" ? { ...result.state.pending, version: currentCartVersion } : null },
       status: "failed" as const,
     } : result;
     const [saved] = await tx.update(turns).set({

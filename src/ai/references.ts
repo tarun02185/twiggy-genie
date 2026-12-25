@@ -119,7 +119,9 @@ export function resolveIn(phrase: string, items: Referable[], context: { focus?:
   if (positions.length) {
     const bad = positions.find((position) => position < 1 || position > items.length);
     if (bad !== undefined) return { kind: "out_of_range", position: bad, size: items.length };
-    return { kind: "found", ids: [...new Set(positions.map((position) => items[position - 1].id))] };
+    const ids = [...new Set(positions.map((position) => items[position - 1].id))];
+    if (ids.length > 1 && /\b(?:or|ya|either)\b/.test(text)) return { kind: "ambiguous", ids };
+    return { kind: "found", ids };
   }
   if (/\b(?:both|the two of them|both of them)\b/.test(text)) {
     return items.length === 2 ? { kind: "found", ids: items.map((item) => item.id) } : { kind: "ambiguous", ids: items.map((item) => item.id) };

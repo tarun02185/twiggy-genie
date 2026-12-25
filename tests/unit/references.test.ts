@@ -68,6 +68,10 @@ describe("follow-up intents", () => {
     expect(budgetIntent("Show me something spicy under ₹300")).toBeNull();
     expect(budgetIntent("remove the delivery time limit")).toBeNull();
     expect(budgetIntent("no peanuts")).toBeNull();
+    expect(budgetIntent("Keep it within 30 minutes")).toBeNull();
+    expect(budgetIntent("Don't raise the budget to 600")).toBeNull();
+    expect(budgetIntent("Do not remove the budget")).toBeNull();
+    expect(resolveIn("the first or second", list).kind).toBe("ambiguous");
   });
 
   it("recognizes relative refinements", () => {

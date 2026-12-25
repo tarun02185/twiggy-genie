@@ -87,6 +87,8 @@ describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
     const owner = await http.owner();
     await owner.send("Show dosa options");
     const add = await owner.send("Pick the first option");
+    await owner.send("I'm allergic to nuts");
+    await owner.send("Cancel");
     const client = await owner.client();
     const waiting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -100,6 +102,7 @@ describe.skipIf(!testDatabaseUrl)("T08 conversational commerce", () => {
       const result = await slow;
       expect(result.last.result?.error?.code).toMatch(/STALE/);
       expect(result.state.focus).toBeNull();
+      expect(result.state.caution?.avoid).toContain("tree_nut");
       expect((await client.call("view_cart", {})).data?.items).toEqual([]);
     } finally { release.resolve(); delay = undefined; await client.close(); }
   });

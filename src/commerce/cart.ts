@@ -81,9 +81,9 @@ export function assessBasket(profile: Profile, basket: Basket, catalogue: Catalo
   return { cart, issues, menu, priceChanged, restaurant: restaurant?.restaurant };
 }
 
-export async function inspectBasket(tx: Transaction, profile: Profile, basket: Basket) {
+export async function inspectBasket(tx: Transaction, profile: Profile, basket: Basket, lock = false) {
   const catalogue = basket.restaurantId
-    ? await cityDishes(tx, profile, basket.restaurantId, true) : { restaurants: new Map(), rows: [] };
+    ? await cityDishes(tx, profile, basket.restaurantId, true, lock) : { restaurants: new Map(), rows: [] };
   return assessBasket(profile, basket, catalogue);
 }
 
@@ -93,15 +93,18 @@ export function viewCart(db: Database, ownerId: string, conversationId?: string 
     const [room] = conversationId ? await tx.select({ state: conversations.state }).from(conversations).where(and(
       eq(conversations.ownerId, ownerId), eq(conversations.id, conversationId),
     )) : [];
-    const usual = (await inspectBasket(tx, profile, basket)).cart;
-    if (!room || !basket.lines.length) return usual;
-    try {
-      const hard = mergeRestrictions(basket.hard, conversationState.parse(room.state).hard);
-      return (await inspectBasket(tx, profile, { ...basket, hard })).cart;
-    } catch (error) {
-      if (!(error instanceof CommerceError)) throw error;
-      return { ...usual, blocked: [...usual.blocked, error.message] };
+    let hard = basket.hard;
+    let conflict: string | undefined;
+    if (room && basket.lines.length) {
+      try {
+        hard = mergeRestrictions(hard, conversationState.parse(room.state).hard);
+      } catch (error) {
+        if (!(error instanceof CommerceError)) throw error;
+        conflict = error.message;
+      }
     }
+    const { cart } = await inspectBasket(tx, profile, { ...basket, hard });
+    return conflict ? { ...cart, blocked: [...cart.blocked, conflict] } : cart;
   }, readOnly);
 }
 
@@ -115,6 +118,15 @@ function stableInput(value: unknown): unknown {
 
 function firstIssue(issues: CommerceError[]) {
   if (issues[0]) throw issues[0];
+}
+
+// Total and unit limits share one provenance marker. Mixed or external limits
+// stay protected until the cart is cleared or explicitly replaced.
+export function capOwner(before: Filters, incoming: Filters, after: Filters, previous: string | null, room: string | null) {
+  const capped = (limits: Filters) => limits.max_total !== undefined || limits.max_price !== undefined;
+  if (!capped(after)) return null;
+  if (!capped(incoming)) return previous;
+  return !capped(before) || previous === room ? room : null;
 }
 
 export async function mutateCart(db: Database, principal: McpPrincipal, mutation: CartMutation): Promise<Cart> {
@@ -158,6 +170,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       || (conversationId && conversationId !== worker.conversationId))) {
       throw new CommerceError("STALE_CART", "This conversation edit has expired.");
     }
+    const originalHard = { ...basket.hard };
     const active = { ...state?.hard };
     const line = basket.lines.find((item) => item.dishId === args.dish_id);
     if (name !== "add_to_cart" && !line) throw new CommerceError("LINE_MISSING", "That item is no longer in your cart.");
@@ -176,14 +189,14 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
     if (plan?.revision && worker) {
       const revision = plan.revision;
       const ceiling = profile.budgetPaise === null ? Infinity : profile.budgetPaise / 100;
-      const owned = capThreadId === null || capThreadId === conversationId;
+      const owned = conversationId !== null && capThreadId === conversationId;
       const filters = name === "remove_from_cart" ? {} : mutation.args.filters;
       for (const key of ["max_total", "max_price"] as const) {
         if (!(key in revision)) continue;
         const wanted = revision[key];
         if (principal.kind !== "genie" || (wanted ?? undefined) !== filters[key]
           || (key === "max_total" && wanted !== null && wanted !== undefined && wanted > ceiling)
-          || (key === "max_total" && basket.hard.max_total !== undefined && !owned)) {
+          || (basket.hard[key] !== undefined && !owned)) {
           throw new CommerceError("FILTER_CONFLICT", "A current budget revision within your profile limit is required.");
         }
         delete active[key];
@@ -212,7 +225,7 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       throw new CommerceError("FILTER_CONFLICT", name === "swap_cart_item"
         ? "Swaps require a dish from the same restaurant." : "A cart holds dishes from one restaurant. Add dishes from one restaurant at a time.");
     }
-    const catalogue = await cityDishes(tx, profile, restaurantId, true);
+    const catalogue = await cityDishes(tx, profile, restaurantId, true, true);
     if (name === "add_to_cart" && !catalogue.restaurants.has(restaurantId)) {
       throw new CommerceError("NOT_FOUND", "Dish is unavailable.");
     }
@@ -276,12 +289,9 @@ export async function mutateCart(db: Database, principal: McpPrincipal, mutation
       ))) throw new CommerceError("RESTAURANT_SWITCH", "Review and approve the current cart replacement first.");
     }
 
-    const changed = switching || !isDeepStrictEqual(basket.hard, hard) || !isDeepStrictEqual(basket.lines, lines) || checked.priceChanged;
+    const changed = switching || !isDeepStrictEqual(originalHard, hard) || !isDeepStrictEqual(basket.lines, lines) || checked.priceChanged;
     if (changed) {
-      const sameCapOwner = switching || basket.hard.max_total === undefined || capThreadId === conversationId;
-      const nextCapOwner = !lines.length || hard.max_total === undefined ? null
-        : incoming.max_total === undefined ? (switching ? null : capThreadId)
-          : sameCapOwner ? conversationId : null;
+      const nextCapOwner = capOwner(switching ? {} : originalHard, incoming, hard, capThreadId, conversationId);
       const prices = new Map(checked.cart.items.map((item) => [item.dish_id, item.unit_price * 100]));
       await tx.delete(cartItems).where(eq(cartItems.ownerId, ownerId));
       await tx.update(carts).set({

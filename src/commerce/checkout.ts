@@ -8,7 +8,7 @@ import { cartItems, carts, conversations, credentials, orderItems, orders, previ
 import { digestCredential, genieBinding, liveCredential, liveSession, type McpPrincipal } from "../server/credentials";
 import { sealConfirmation } from "../server/review-secret";
 import type { Transaction } from "./catalogue";
-import { getBasket, inspectBasket } from "./cart";
+import { capOwner, getBasket, inspectBasket } from "./cart";
 import { CommerceError } from "./error";
 import { mergeRestrictions } from "./policy";
 import { closedPreview, invalidatePreviews } from "./preview-state";
@@ -77,7 +77,7 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
     const incoming = mergeRestrictions(state?.hard ?? {}, input.filters);
     const hard = mergeRestrictions(basket.hard, incoming);
     const candidate = { ...basket, hard };
-    const checked = await inspectBasket(tx, context.profile, candidate);
+    const checked = await inspectBasket(tx, context.profile, candidate, true);
     // An allergy the customer mentioned but has not resolved must be settled before reviewing a dish that declares it.
     const caution = state?.caution;
     const risky = caution && checked.menu.find((dish) => dish.allergens.some((allergen) => caution.avoid.includes(allergen)));
@@ -88,8 +88,7 @@ export async function previewOrder(db: Database, principal: McpPrincipal, input:
     }
     const frozen = snapshot({ ...context, basket: candidate }, checked);
     if (!isDeepStrictEqual(hard, basket.hard)) {
-      const capThreadId = incoming.max_total === undefined ? context.capThreadId
-        : basket.hard.max_total === undefined || context.capThreadId === roomId ? roomId : null;
+      const capThreadId = capOwner(basket.hard, incoming, hard, context.capThreadId, roomId);
       await tx.update(carts).set({
         hard, capThreadId, version: ++frozen.cart.version, updatedAt: sql`clock_timestamp()`,
       }).where(eq(carts.ownerId, ownerId));
@@ -129,15 +128,17 @@ async function currentPreview(tx: Transaction, context: BasketContext, preview: 
   if (preview.expiresAt <= now) error = new CommerceError("PREVIEW_EXPIRED", "This review expired. Review your cart again.");
   else if (preview.cartVersion !== context.basket.version || preview.profileRevision !== context.profile.revision) error = stale();
   else {
+    const checked = await inspectBasket(tx, context.profile, context.basket, true);
     if (preview.conversationId) {
       const [room] = await tx.select({ state: conversations.state }).from(conversations).where(and(
         eq(conversations.ownerId, preview.ownerId), eq(conversations.id, preview.conversationId),
       ));
       const state = room && conversationState.parse(room.state);
+      const caution = state?.caution;
       if (!state || state.pending?.kind === "restriction" || state.reviewId !== preview.id
-        || !isDeepStrictEqual(mergeRestrictions(context.basket.hard, state.hard), context.basket.hard)) return stale();
+        || (caution && checked.menu.some(dish => dish.allergens.some(a => caution.avoid.includes(a))))
+        || !isDeepStrictEqual(mergeRestrictions(context.basket.hard, state.hard), context.basket.hard)) error = stale();
     }
-    const checked = await inspectBasket(tx, context.profile, context.basket);
     if (checked.priceChanged) {
       await refreshPrices(tx, preview.ownerId, context, checked);
       return stale();
