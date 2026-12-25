@@ -1,3 +1,4 @@
+import { silentClip } from "../../audio";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,13 +10,15 @@ import { scenarioServer } from "./http";
 // P07.9 over real HTTP: browser session, voice routes, chat route, official MCP client and
 // server, PostgreSQL. Speech is the local fixture (VOICE_PROVIDER=fixture, test only): a
 // valid WebM header followed by the words, so these checks spend no Sarvam credits.
-const clip = (words: string, type = "audio/webm") => new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]), "TGVOICE:" + words], { type });
+let recording: Uint8Array<ArrayBuffer>;
+const clip = (words: string, type = "audio/webm") => new Blob([recording, "TGVOICE:" + words], { type });
 const clearVoiceWindows = () => getDatabase().execute(sql`delete from rate_windows where bucket like 'voice%'`);
 
 describe.skipIf(!testDatabaseUrl)("P07.9 voice drafts, playback and checkout protection", { timeout: 120_000 }, () => {
   let http: Awaited<ReturnType<typeof scenarioServer>>;
   let seeded = false;
   beforeAll(async () => {
+    recording = new Uint8Array(await silentClip("webm", 1));
     http = await scenarioServer();
     seeded = Boolean(await getDatabase().query.dishes.findFirst({ where: (d, { eq }) => eq(d.id, "D0001") }));
   });

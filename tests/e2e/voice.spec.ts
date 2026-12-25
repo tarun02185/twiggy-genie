@@ -1,3 +1,4 @@
+import { silentClip } from "../audio";
 import { randomUUID } from "node:crypto";
 import { expect as playwrightExpect, test, type Page } from "@playwright/test";
 import { eq } from "drizzle-orm";
@@ -35,7 +36,7 @@ async function withDb<T>(run: (db: ReturnType<typeof createDatabase>["db"]) => P
 }
 
 async function fakeMicrophone(page: Page) {
-  await page.addInitScript(() => {
+  await page.addInitScript((recording) => {
     const voice = { text: "", deny: false, opened: 0 };
     (window as unknown as { voice: typeof voice }).voice = voice;
     navigator.mediaDevices.getUserMedia = async () => {
@@ -53,12 +54,12 @@ async function fakeMicrophone(page: Page) {
       stop() {
         if (this.state === "inactive") return;
         this.state = "inactive";
-        this.ondataavailable?.({ data: new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]), "TGVOICE:" + voice.text], { type: "audio/webm" }) });
+        this.ondataavailable?.({ data: new Blob([new Uint8Array(recording), "TGVOICE:" + voice.text], { type: "audio/webm" }) });
         setTimeout(() => this.onstop?.(), 0);
       }
     }
     (window as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeRecorder;
-  });
+  }, Array.from(await silentClip("webm", 1)));
 }
 
 const say = (page: Page, words: string) => page.evaluate((text) => { (window as unknown as { voice: { text: string } }).voice.text = text; }, words);
@@ -179,6 +180,49 @@ test.describe("P07.9 voice input and output", () => {
       await expect(page.getByRole("list", { name: "Matching dishes" }).last()).toBeVisible();
     });
 
+    test("recorder failure releases the mic and browser speech retains provenance across edits and retries", async ({ page, baseURL }) => {
+      await fakeMicrophone(page);
+      await register(page, baseURL!);
+      await openGenie(page);
+      await composer(page).fill("Show dosa options");
+      await sendDraft(page);
+      await addToCart(page, baseURL!, dosa.id, 1);
+      await page.reload();
+      await page.getByRole("button", { name: "Review order", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Approve ₹100", exact: true })).toBeVisible();
+      await composer(page).fill("Typed");
+      await page.evaluate(() => {
+        navigator.mediaDevices.getUserMedia = async () => ({
+          getTracks: () => [{ stop: () => document.body.dataset.released = "yes" }],
+        } as unknown as MediaStream);
+        MediaRecorder.prototype.start = () => { throw new Error("recorder failed"); };
+        Object.assign(window, { SpeechRecognition: class {
+          onresult?: (event: unknown) => void;
+          start() { this.onresult?.({ results: [[{ transcript: "one" }]] }); }
+          abort() {}
+        } });
+      });
+      await page.getByRole("button", { name: "Record a voice message" }).click();
+      await expect(page.getByText("Recording failed. You can keep typing.")).toBeVisible();
+      await expect(page.locator("body")).toHaveAttribute("data-released", "yes");
+      await page.getByRole("button", { name: "Try browser speech" }).click();
+      await expect(composer(page)).toHaveValue("Typed one");
+      await composer(page).fill("");
+      await composer(page).fill("yes");
+      await page.route("**/api/chat", route => route.fulfill({ status: 422, json: { error: {
+        code: "VOICE_DRAFT_EXPIRED", message: "Expired recording",
+      } } }), { times: 1 });
+      const rejected = page.waitForRequest(r => r.url().endsWith("/api/chat"));
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const original = (await rejected).postDataJSON();
+      expect(original.voice_draft).toBeTruthy();
+      await expect(page.getByText("Expired recording")).toBeVisible();
+      const retry = await sendDraft(page);
+      expect(retry).toMatchObject({ voice_draft: original.voice_draft, client_id: original.client_id });
+      expect(retry.stage_nonce).toBeUndefined();
+      await expect(page.getByText(/^I can't confirm anything from a voice message/).last()).toBeVisible();
+    });
+
     test("Listen reads a summary on request only, and Stop works", async ({ page, baseURL }) => {
       await fakeMicrophone(page);
       const speech: string[] = [];
@@ -240,7 +284,8 @@ test.describe("P07.9 voice input and output", () => {
       await expect(composer(page)).toHaveValue("Do vaani dosa mangwa do, moongfali nahi");
       const sent = await sendDraft(page);
       expect(sent.voice_draft).toBeTruthy();
-      await expect(page.getByText(`2 × ${dosa.name}`)).toBeVisible();
+      await expect(page.getByRole("list", { name: "Order items" }).getByText(`2 × ${dosa.name}`)).toBeVisible();
+      await expect(page.getByRole("region", { name: "Order review" }).getByText(`2 × ${dosa.name}`)).toBeVisible();
       await expect(page.getByText(/^No peanuts · this chat/)).toBeVisible();
       const review = page.getByRole("region", { name: "Order review" });
       await review.getByRole("button", { name: "Approve ₹200", exact: true }).click();

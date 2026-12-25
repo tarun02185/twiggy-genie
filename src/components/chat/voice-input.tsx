@@ -53,7 +53,7 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
     recognition.current?.abort();
     const active = recorder.current;
     recorder.current = null;
-    if (active && active.state !== "inactive") active.stop();
+    try { if (active && active.state !== "inactive") active.stop(); } catch { /* Release tracks below. */ }
     chunks.current = [];
     release();
     setPhase("idle");
@@ -107,30 +107,41 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
     }
     if (mine !== generation.current) { media.getTracks().forEach((track) => track.stop()); return; }
     stream.current = media;
-    const type = formats.find((format) => MediaRecorder.isTypeSupported(format));
-    const active = new MediaRecorder(media, type ? { mimeType: type } : undefined);
-    recorder.current = active;
-    chunks.current = [];
-    active.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
-    active.onstop = () => {
-      const duration = performance.now() - startedAt.current;
-      const clip = new Blob(chunks.current, { type: active.mimeType || type || "audio/webm" });
-      chunks.current = [];
-      release();
+    const failed = () => {
       if (mine !== generation.current) return;
-      recorder.current = null;
-      if (!clip.size) { setPhase("idle"); onNotice("I didn't catch anything. Try again or type your message."); return; }
-      void send(clip, Math.min(duration, MAX_MS), mine);
+      discard();
+      setOfferBrowser(Boolean(browserRecognition()));
+      onNotice("Recording failed. You can keep typing.");
     };
-    startedAt.current = performance.now();
-    setSeconds(0);
-    active.start();
-    setPhase("recording");
-    timer.current = window.setInterval(() => {
-      const elapsed = performance.now() - startedAt.current;
-      setSeconds(Math.floor(elapsed / 1_000));
-      if (elapsed >= MAX_MS) stop();
-    }, 250);
+    try {
+      const type = formats.find((format) => MediaRecorder.isTypeSupported(format));
+      const active = new MediaRecorder(media, type ? { mimeType: type } : undefined);
+      recorder.current = active;
+      chunks.current = [];
+      active.ondataavailable = (event) => { if (mine === generation.current && event.data.size) chunks.current.push(event.data); };
+      active.onerror = failed;
+      active.onstop = () => {
+        if (mine !== generation.current) return;
+        const duration = performance.now() - startedAt.current;
+        const clip = new Blob(chunks.current, { type: active.mimeType || type || "audio/webm" });
+        chunks.current = [];
+        release();
+        recorder.current = null;
+        if (!clip.size) { setPhase("idle"); onNotice("I didn't catch anything. Try again or type your message."); return; }
+        void send(clip, Math.min(duration, MAX_MS), mine);
+      };
+      startedAt.current = performance.now();
+      setSeconds(0);
+      active.start();
+      setPhase("recording");
+      timer.current = window.setInterval(() => {
+        const elapsed = performance.now() - startedAt.current;
+        setSeconds(Math.floor(elapsed / 1_000));
+        if (elapsed >= MAX_MS) stop();
+      }, 250);
+    } catch {
+      failed();
+    }
   }
 
   function stop() {
@@ -147,12 +158,17 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
     onNotice("Listening with your browser's speech recognition…");
     setOfferBrowser(false);
     const mine = ++generation.current;
-    const engine = new Speech();
+    let engine: Recognition;
+    try { engine = new Speech(); } catch {
+      onNotice("Browser speech recognition stopped. Type your message instead.");
+      return;
+    }
     recognition.current = engine;
     engine.lang = "en-IN";
     engine.interimResults = false;
     engine.maxAlternatives = 1;
     engine.onresult = (event) => {
+      engine.onresult = null;
       const text = event.results[0]?.[0]?.transcript?.trim() ?? "";
       if (mine !== generation.current) return;
       if (!text) { onNotice("I didn't catch anything. Try again or type your message."); return; }
@@ -173,7 +189,7 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
     };
     engine.onerror = () => { if (mine === generation.current) onNotice("Browser speech recognition stopped. Type your message instead."); };
     engine.onend = () => { if (recognition.current === engine) recognition.current = null; };
-    engine.start();
+    try { engine.start(); } catch { recognition.current = null; engine.onerror?.(); }
   }
 
   if (phase === "recording") {

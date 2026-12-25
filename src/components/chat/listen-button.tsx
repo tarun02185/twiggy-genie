@@ -1,7 +1,7 @@
 "use client";
 
 import { Square, Volume2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../ui/button";
 
 // P07.9 Listen/Stop for one completed reply. Audio is requested only on tap, one reply
@@ -18,8 +18,10 @@ export function stopPlayback() {
 
 type Result = { data?: { display: string; mime: string; audio: string }; error?: { message: string } };
 
+const subscribe = () => () => {};
 export function ListenButton({ conversationId, turnId }: { conversationId: string; turnId: string }) {
   const [phase, setPhase] = useState<"idle" | "loading" | "playing">("idle");
+  const ready = useSyncExternalStore(subscribe, () => true, () => false);
   const [caption, setCaption] = useState("");
   const [notice, setNotice] = useState("");
   const me = useRef(Symbol("listen"));
@@ -81,7 +83,7 @@ export function ListenButton({ conversationId, turnId }: { conversationId: strin
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-      <Button type="button" variant="ghost" className="h-9 px-2" onClick={() => void listen()}
+      <Button type="button" variant="ghost" className="h-9 px-2" disabled={!ready} onClick={() => void listen()}
         aria-label={phase === "idle" ? "Listen to this reply" : "Stop reading this reply"}>
         {phase === "idle" ? <Volume2 aria-hidden="true" /> : <Square aria-hidden="true" />}
         {phase === "loading" ? "Loading…" : phase === "playing" ? "Stop" : "Listen"}

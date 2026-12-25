@@ -56,40 +56,36 @@ export function verifyVoiceDraft(token: string, owner: { ownerId: string; sessio
 
 // ---- Clip validation -------------------------------------------------------------------
 
-const formats = {
-  "audio/webm": (b: Buffer) => b.readUInt32BE(0) === 0x1a45dfa3,
-  "audio/ogg": (b: Buffer) => b.subarray(0, 4).toString("latin1") === "OggS",
-  "audio/mp4": (b: Buffer) => b.subarray(4, 8).toString("latin1") === "ftyp",
-  "audio/wav": (b: Buffer) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WAVE",
-} as const;
-export type ClipFormat = keyof typeof formats;
-const aliases: Record<string, ClipFormat> = { "audio/x-wav": "audio/wav", "audio/wave": "audio/wav", "audio/m4a": "audio/mp4", "audio/x-m4a": "audio/mp4" };
+export type ClipFormat = "audio/webm" | "audio/ogg" | "audio/mp4" | "audio/wav";
+const aliases = new Map<string, ClipFormat>([["audio/x-wav", "audio/wav"], ["audio/wave", "audio/wav"], ["audio/m4a", "audio/mp4"], ["audio/x-m4a", "audio/mp4"]]);
 
-/** WAV carries its exact length in the header; other containers rely on the recorder's clock and Sarvam's own 30 s limit. */
-function wavMilliseconds(b: Buffer): number | null {
-  let offset = 12;
-  let byteRate = 0;
-  while (offset + 8 <= b.length) {
-    const id = b.subarray(offset, offset + 4).toString("latin1");
-    const size = b.readUInt32LE(offset + 4);
-    if (id === "fmt " && offset + 16 <= b.length) byteRate = b.readUInt32LE(offset + 16);
-    if (id === "data") return byteRate ? Math.round(size / byteRate * 1_000) : null;
-    offset += 8 + size + (size % 2);
-  }
-  return null;
-}
-
-export function checkClip(bytes: Buffer, declaredType: string, declaredMs: number) {
+// Inspect the actual uploaded audio in memory, including streaming WebM recordings
+// without a duration header. Recorder time is an additional upper bound only.
+export async function checkClip(bytes: Buffer, declaredType: string, declaredMs: number) {
+  const { BufferSource, Input, MP4, OGG, WAVE, WEBM } = await import("mediabunny");
+  const formats = { "audio/webm": WEBM, "audio/ogg": OGG, "audio/mp4": MP4, "audio/wav": WAVE };
   const base = declaredType.split(";", 1)[0].trim().toLowerCase();
-  const format = (base in formats ? base : aliases[base]) as ClipFormat | undefined;
-  if (!format || bytes.length < 12 || !formats[format](bytes)) throw new VoiceError(415, "UNSUPPORTED_AUDIO", "That recording format isn't supported. Type your message instead.");
+  const format = Object.hasOwn(formats, base) ? base as ClipFormat : aliases.get(base);
+  const unsupported = () => new VoiceError(415, "UNSUPPORTED_AUDIO", "That recording format isn't supported. Type your message instead.");
+  const tooLong = () => new VoiceError(413, "CLIP_TOO_LONG", "That recording is too long. Keep it under 20 seconds.");
+  if (!format || bytes.length < 12) throw unsupported();
   if (bytes.length > MAX_CLIP_BYTES) throw new VoiceError(413, "CLIP_TOO_LARGE", "That recording is too long. Keep it under 20 seconds.");
-  const measured = format === "audio/wav" ? wavMilliseconds(bytes) : null;
-  const length = measured ?? declaredMs;
-  if (!Number.isFinite(length) || length <= 0 || length > MAX_CLIP_MS + CLIP_GRACE_MS) {
-    throw new VoiceError(413, "CLIP_TOO_LONG", "That recording is too long. Keep it under 20 seconds.");
+  if (!Number.isFinite(declaredMs) || declaredMs <= 0 || declaredMs > MAX_CLIP_MS + CLIP_GRACE_MS) throw tooLong();
+  const input = new Input({ source: new BufferSource(bytes), formats: [formats[format]] });
+  try {
+    const tracks = await input.getTracks();
+    if (tracks.length !== 1 || !tracks[0].isAudioTrack()) throw unsupported();
+    const track = tracks[0];
+    const milliseconds = Math.round(((await track.computeDuration()) - (await track.getFirstTimestamp())) * 1000);
+    if (!Number.isFinite(milliseconds) || milliseconds <= 0) throw unsupported();
+    if (milliseconds > MAX_CLIP_MS + CLIP_GRACE_MS) throw tooLong();
+    return { format, milliseconds };
+  } catch (error) {
+    if (error instanceof VoiceError) throw error;
+    throw unsupported();
+  } finally {
+    input.dispose();
   }
-  return { format, milliseconds: length };
 }
 
 // ---- Provider --------------------------------------------------------------------------

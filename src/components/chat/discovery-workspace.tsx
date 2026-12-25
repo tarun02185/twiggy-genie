@@ -235,7 +235,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
   const welcomed = useRef(false);
   const [welcoming, setWelcoming] = useState(false);
   // A message submitted while welcome suggestions load is kept and sent right after them.
-  const [queued, setQueued] = useState<string | null>(null);
+  const [queued, setQueued] = useState<{ text: string; voice: string | null } | null>(null);
   useEffect(() => {
     if (!welcome || welcomed.current || detail?.turns.length) return;
     const timer = window.setTimeout(() => {
@@ -250,7 +250,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
     if (!queued || welcoming || busy || running || active.current) return;
     const timer = window.setTimeout(() => {
       setQueued(null);
-      void send(undefined, { text: queued, restore: true });
+      void send(undefined, { ...queued, restore: true });
     }, 0);
     return () => window.clearTimeout(timer);
   });
@@ -282,11 +282,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
     }
   }
 
-  async function send(event?: FormEvent<HTMLFormElement>, override?: { text: string; selection?: Selection; restore?: boolean }) {
+  async function send(event?: FormEvent<HTMLFormElement>, override?: { text: string; selection?: Selection; restore?: boolean; voice?: string | null }) {
     event?.preventDefault();
     if (!override && welcoming) {
       const typed = draft.trim();
-      if (typed && typed.length <= 2_000) { setQueued(typed); setDraft(""); }
+      if (typed && typed.length <= 2_000) { setQueued({ text: typed, voice: voiceDraft }); setDraft(""); setVoiceDraft(null); }
       return;
     }
     const text = override ? override.text : draft.trim();
@@ -319,7 +319,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
 
       const stage = displayedStage.current;
       let decision: { review_id: string; stage_nonce: string } | undefined;
-      const spoken = !override && voiceDraft ? voiceDraft : null;
+      const spoken = override ? override.voice ?? null : voiceDraft;
       // A voice draft never carries a typed approval: only the review's buttons approve it.
       if (!override && !spoken && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
         const challenge = await fetch(`/api/reviews/${stage.id}/challenge`, {
@@ -339,10 +339,10 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         const result = await response.json();
         // An automatic welcome that is no longer wanted (the thread already started) is dropped quietly.
         if (welcomeTurn) { setPending(null); return; }
-        if (result.error?.code === "VOICE_DRAFT_EXPIRED") setVoiceDraft(null);
+        // Keep the signed marker on rejection. A retry must never become a typed approval.
         setNotice(result.error?.message ?? "Could not send that message.");
         setPending(null);
-        if (override?.restore) setDraft(text);
+        if (override?.restore) { setDraft(text); setVoiceDraft(spoken); }
         return;
       }
 
@@ -556,7 +556,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
         <form className="mt-6 rounded-2xl border border-input p-3" onSubmit={send}>
           <label htmlFor="genie-message" className="sr-only">Message Genie</label>
           <textarea id="genie-message" ref={composer} aria-describedby="discovery-privacy" value={draft}
-            onChange={(event) => { setDraft(event.target.value); if (!event.target.value.trim()) setVoiceDraft(null); }}
+            onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -569,7 +569,10 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false,
               {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" : "")}
             </p>
             <div className="flex items-center gap-2">
-              {voice && <VoiceInput disabled={busy || running} ensureRoom={ensureRoom} onNotice={setNotice}
+              {voiceDraft && !busy && <Button type="button" variant="ghost" onClick={() => {
+                  setDraft(""); setVoiceDraft(null); setNotice(""); composer.current?.focus();
+                }}>Clear voice draft</Button>}
+                {voice && <VoiceInput disabled={busy || running} ensureRoom={ensureRoom} onNotice={setNotice}
                 onStart={() => { stopPlayback(); displayedStage.current = null; }} onDraft={acceptVoiceDraft} />}
               {busy && !welcoming ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
                 : <Button className="h-11" type="submit" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" /> Send</Button>}

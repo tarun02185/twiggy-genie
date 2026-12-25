@@ -34,7 +34,7 @@ export async function POST(request: Request) {
     if (audio.size > MAX_CLIP_BYTES) return problem(413, "CLIP_TOO_LARGE", "That recording is too long. Keep it under 20 seconds.");
     await ownedConversation(identity, conversation.data);
     const bytes = Buffer.from(await audio.arrayBuffer());
-    const clip = checkClip(bytes, audio.type, declared);
+    const clip = await checkClip(bytes, audio.type, declared);
     const result = await transcribe(bytes, clip.format);
     if (result.text.length < 2) return problem(422, "EMPTY_TRANSCRIPT", "I couldn't hear that clearly. Try again or type your message.");
     return privateJson({ ok: true, data: {

@@ -71,7 +71,7 @@ export async function POST(request: Request): Promise<Response> {
         throw new ChatError(422, "VOICE_APPROVAL_REFUSED", "A voice message can't confirm an order. Use the buttons on the order review.");
       }
       if (!verifyVoiceDraft(input.voice_draft, context, input.conversation_id)) {
-        throw new ChatError(422, "VOICE_DRAFT_EXPIRED", "That voice draft has expired. Check the text and send it again.");
+        throw new ChatError(422, "VOICE_DRAFT_EXPIRED", "That voice draft has expired. Clear the voice draft to type a new message or record again.");
       }
       voice = true;
     }

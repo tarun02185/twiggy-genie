@@ -34,6 +34,7 @@
     "cn": "0.5.2",
     "drizzle-orm": "0.45.4",
     "lucide-react": "1.95.0",
+    "mediabunny": "1.66.8",
     "motion": "15.0.3",
     "next": "16.5.3",
     "pg": "8.23.1",

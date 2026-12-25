@@ -1,3 +1,4 @@
+import { silentClip } from "../audio";
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hindiNumber, speechSummary } from "../../src/ai/speech-summary";
@@ -76,25 +77,33 @@ describe("P07.9 clip checks", () => {
   function wav(seconds: number) {
     const rate = 16_000;
     const data = Math.round(seconds * rate * 2);
-    const b = Buffer.alloc(44 + 16);
+    const b = Buffer.alloc(44 + data);
     b.write("RIFF", 0, "latin1"); b.writeUInt32LE(36 + data, 4); b.write("WAVEfmt ", 8, "latin1"); b.writeUInt32LE(16, 16);
     b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32);
     b.writeUInt16LE(16, 34); b.write("data", 36, "latin1"); b.writeUInt32LE(data, 40);
     return b;
   }
 
-  it("accepts a supported container that matches its declared type", () => {
-    expect(checkClip(webm, "audio/webm;codecs=opus", 4_000)).toEqual({ format: "audio/webm", milliseconds: 4_000 });
-    expect(checkClip(wav(3), "audio/x-wav", 1)).toEqual({ format: "audio/wav", milliseconds: 3_000 });
+  it("accepts a supported container that matches its declared type", async () => {
+    expect(await checkClip(await silentClip("webm", 4), "audio/webm;codecs=opus", 4_000)).toEqual({ format: "audio/webm", milliseconds: 4_000 });
+    expect(await checkClip(wav(3), "audio/x-wav", 1)).toEqual({ format: "audio/wav", milliseconds: 3_000 });
   });
 
-  it("rejects mismatched, unknown, oversized and over-long clips", () => {
-    expect(() => checkClip(webm, "audio/ogg", 4_000)).toThrow(expect.objectContaining({ code: "UNSUPPORTED_AUDIO" }));
-    expect(() => checkClip(webm, "video/webm", 4_000)).toThrow(expect.objectContaining({ code: "UNSUPPORTED_AUDIO" }));
-    expect(() => checkClip(Buffer.concat([webm, Buffer.alloc(2 * 1024 * 1024)]), "audio/webm", 4_000)).toThrow(expect.objectContaining({ code: "CLIP_TOO_LARGE" }));
-    expect(() => checkClip(webm, "audio/webm", 25_000)).toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
-    expect(() => checkClip(webm, "audio/webm", Number.NaN)).toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
+  it.each(["webm", "ogg", "mp4"] as const)("measures %s before trusting recorder time", async type => {
+    const mime = "audio/" + type;
+    expect((await checkClip(await silentClip(type, 2), mime, 100)).milliseconds).toBe(2_000);
+    await expect(checkClip(await silentClip(type, 25), mime, 100)).rejects.toMatchObject({ code: "CLIP_TOO_LONG" });
+  });
+
+  it("rejects mismatched, unknown, oversized and over-long clips", async () => {
+    await expect(checkClip(webm, "audio/ogg", 4_000)).rejects.toThrow(expect.objectContaining({ code: "UNSUPPORTED_AUDIO" }));
+    await expect(checkClip(webm, "video/webm", 4_000)).rejects.toThrow(expect.objectContaining({ code: "UNSUPPORTED_AUDIO" }));
+    await expect(checkClip(Buffer.concat([webm, Buffer.alloc(2 * 1024 * 1024)]), "audio/webm", 4_000)).rejects.toThrow(expect.objectContaining({ code: "CLIP_TOO_LARGE" }));
+    await expect(checkClip(webm, "audio/webm", 25_000)).rejects.toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
+    await expect(checkClip(webm, "audio/webm", Number.NaN)).rejects.toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
+    await expect(checkClip(webm, "audio/webm", 1_000)).rejects.toMatchObject({ code: "UNSUPPORTED_AUDIO" });
+    await expect(checkClip(wav(3).subarray(0, 44), "audio/wav", 1_000)).rejects.toMatchObject({ code: "UNSUPPORTED_AUDIO" });
     // A WAV header's own length wins over a smaller declared duration.
-    expect(() => checkClip(wav(25), "audio/wav", 1_000)).toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
+    await expect(checkClip(wav(25), "audio/wav", 1_000)).rejects.toThrow(expect.objectContaining({ code: "CLIP_TOO_LONG" }));
   });
 });
