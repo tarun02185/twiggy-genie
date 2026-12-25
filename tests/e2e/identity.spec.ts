@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { testDatabaseUrl } from "../integration/database";
+import { welcomeOn } from "./welcome";
+
+// With a recommendation feature on, Genie opens a welcome conversation and its URL gains the thread ID.
+const genieHome = welcomeOn ? /\/genie(?:\/[0-9a-f-]+)?$/ : /\/genie$/;
 
 test("failed signup and login let the user keep typing after an error", async ({ page, request, baseURL }) => {
   test.skip(!testDatabaseUrl, "Set TEST_DATABASE_URL to the isolated test database.");
@@ -79,9 +83,9 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await page.getByLabel("Peanuts", { exact: true }).check();
   await page.getByLabel("Default budget").fill("0");
   await page.getByRole("button", { name: "Save profile" }).click();
-  await expect(page).toHaveURL(/\/genie$/);
+  await expect(page).toHaveURL(genieHome);
   await page.goto("/onboarding");
-  await expect(page).toHaveURL(/\/genie$/);
+  await expect(page).toHaveURL(genieHome);
 
   await page.getByRole("link", { name: "Profile" }).click();
   await expect(page.getByLabel("Default budget")).toHaveValue("0");
@@ -100,9 +104,9 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Log in", exact: true }).click();
-  await expect(page).toHaveURL(/\/genie$/);
+  await expect(page).toHaveURL(genieHome);
   await page.goto("/");
-  await expect(page).toHaveURL(/\/genie$/);
+  await expect(page).toHaveURL(genieHome);
 });
 
 test("registration recovers when the new browser session is missing", async ({ page, context }) => {
@@ -161,5 +165,5 @@ test("an existing login resumes the requested review after profile setup", async
   await expect(page).toHaveURL(new URL(review, baseURL!).href);
   expect((await page.request.get("/api/reviews/" + review.split("/").at(-1))).status()).toBe(404);
   await page.goto("/");
-  await expect(page).toHaveURL(/\/genie$/);
+  await expect(page).toHaveURL(genieHome);
 });

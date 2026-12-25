@@ -7,6 +7,7 @@ import { orderTools } from "../../src/contracts/orders";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { openGenie } from "./welcome";
 
 const shopId = "R987";
 const dishId = "D9871";
@@ -66,7 +67,7 @@ test.describe("checkout over Browser and independent MCP", () => {
 
   test("resume a selected dish after reload, edit by text and confirm only the displayed review", async ({ page, baseURL }) => {
     await register(page, baseURL!);
-    await page.goto("/genie");
+    await openGenie(page);
     async function send(text: string) {
       await page.getByLabel("Message Genie").fill(text);
       const response = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
@@ -75,7 +76,7 @@ test.describe("checkout over Browser and independent MCP", () => {
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     }
     await send("Show dosa options");
-    await page.getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
+    await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
     await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
     await send("I'll take the first one");
     await expect(page.getByText(`1 × ${dish}`, { exact: true })).toBeVisible();
@@ -100,10 +101,12 @@ test.describe("checkout over Browser and independent MCP", () => {
 
   test("Genie checkout reviews the exact total and waits for explicit approval", async ({ page, baseURL }) => {
     const email = await register(page, baseURL!);
-    await page.goto("/genie");
+    await openGenie(page);
     await page.getByRole("textbox", { name: "Message Genie" }).fill("Show vegetarian dosas");
+    const searched = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await page.getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
+    expect(await (await searched).text()).toContain("event: done");
+    await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
     await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
     await page.getByRole("list", { name: "Menu dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
     await expect(page.getByText(`1 × ${dish}`)).toBeVisible();

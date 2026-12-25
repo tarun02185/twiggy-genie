@@ -18,10 +18,11 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     const context = await getChatContext(request, true);
-    if (!z.strictObject({}).safeParse(await readJson(request)).success) {
+    const body = z.strictObject({ reuse_empty: z.literal(true).optional() }).safeParse(await readJson(request));
+    if (!body.success) {
       throw new ChatError(400, "INVALID_INPUT", "Send an empty JSON object to start a conversation.");
     }
-    return privateJson(await newConversation(context));
+    return privateJson(await newConversation(context, { reuseEmpty: body.data.reuse_empty }));
   } catch (error) {
     return chatProblem(error);
   }

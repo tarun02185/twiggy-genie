@@ -172,6 +172,35 @@ describe.skipIf(!testDatabaseUrl)("P07.6 personalized Genie conversations", { ti
     expect(modelCalls).not.toHaveBeenCalled();
   });
 
+  it("opens welcome in one untouched thread and never on a started one", async ({ skip }) => {
+    if (!seeded) skip();
+    flags(true, true, at("13:00"));
+    const owner = await web();
+    const headers = { "Content-Type": "application/json", Origin: http.origin, Cookie: owner.cookie };
+    const create = async (body: object) => {
+      const response = await fetch(http.origin + "/api/conversations", { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, id: ((await response.json()) as { id?: string }).id };
+    };
+    // Concurrent welcome openings (two tabs, a navigation race) all land in the same untouched thread.
+    const opened = await Promise.all([create({ reuse_empty: true }), create({ reuse_empty: true }), create({ reuse_empty: true })]);
+    expect(opened.map((entry) => entry.id)).toEqual([owner.id, owner.id, owner.id]);
+    // "New chat" still creates a new thread; an invalid body is refused.
+    const fresh = await create({});
+    expect(fresh.id).not.toBe(owner.id);
+    expect((await create({ reuse_empty: false })).status).toBe(400);
+    // Once a thread has started it is no longer reused, and a welcome there is refused.
+    await owner.send("show me dosas");
+    expect((await create({ reuse_empty: true })).id).toBe(fresh.id);
+    const { revision } = await owner.read();
+    const refused = await fetch(http.origin + "/api/chat", { method: "POST", headers, body: JSON.stringify({
+      conversation_id: owner.id, client_id: crypto.randomUUID(), revision, text: "Suggestions for you", selection: { kind: "welcome", ref: "start" },
+    }) });
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("WELCOME_UNAVAILABLE");
+    expect((await owner.read()).turns).toHaveLength(1);
+    expect(await getDatabase().$count(conversations, eq(conversations.ownerId, owner.me.ownerId))).toBe(2);
+  });
+
   it("never guesses or denies a favourite when the menu or call budget runs out", async ({ skip }) => {
     if (!seeded) skip();
     flags(true, false);

@@ -180,11 +180,21 @@ async function ownedRoom(tx: Transaction, ownerId: string, id: string): Promise<
   return updated;
 }
 
-export async function newConversation(context: ChatContext) {
-  const [row] = await context.db.insert(conversations).values({
+export async function newConversation(context: ChatContext, options: { reuseEmpty?: boolean } = {}) {
+  const create = (db: Pick<Database, "insert">) => db.insert(conversations).values({
     ownerId: context.ownerId, title: "New conversation", state: initialState(context),
   }).returning({ id: conversations.id, revision: conversations.revision });
-  return row;
+  if (!options.reuseEmpty) return (await create(context.db))[0];
+  // Welcome suggestions open the owner's latest untouched thread instead of adding another.
+  // The owner row lock serialises concurrent page loads, so two tabs cannot both create one.
+  return context.db.transaction(async (tx) => {
+    await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.id, context.ownerId)).for("update");
+    const [empty] = await tx.select({ id: conversations.id, revision: conversations.revision }).from(conversations)
+      .where(and(eq(conversations.ownerId, context.ownerId), eq(conversations.revision, 0),
+        sql`not exists (select 1 from ${turns} where ${turns.conversationId} = ${conversations.id} and ${turns.ownerId} = ${context.ownerId})`))
+      .orderBy(desc(conversations.createdAt), desc(conversations.id)).limit(1);
+    return empty ?? (await create(tx))[0];
+  });
 }
 
 export async function listConversations(context: ChatContext, cursor?: string) {
@@ -247,6 +257,10 @@ export function claimTurn(context: ChatContext, input: ChatInput, safeText: stri
       if (!previous.inputDigest.equals(digest)) return { kind: "error", error: new ChatError(409, "KEY_REUSE", "That request ID was used with different input.") } as const;
       if (previous.status === "running") return { kind: "error", error: new ChatError(409, "TURN_BUSY", "That search is still running.") } as const;
       return { kind: "replay", row: publicTurn(previous), revision: previous.baseRevision + 1 } as const;
+    }
+    // Welcome suggestions only ever open an untouched thread.
+    if (input.selection?.kind === "welcome" && room.revision !== 0) {
+      return { kind: "error", error: new ChatError(409, "WELCOME_UNAVAILABLE", "This conversation has already started.") } as const;
     }
     if (room.revision !== input.revision) return {
       kind: "error",

@@ -30,9 +30,9 @@ async function readDetail(id: string) {
   return await response.json() as ConversationDetail;
 }
 
-async function createThread() {
+async function createThread(reuseEmpty = false) {
   const response = await fetch("/api/conversations", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reuseEmpty ? { reuse_empty: true } : {}),
   });
   if (!response.ok) throw new Error("Could not start a conversation.");
   return await response.json() as { id: string; revision: number };
@@ -234,12 +234,24 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
 
   // Open an empty chat with welcome suggestions once; typed messages are never sent for the owner.
   const welcomed = useRef(false);
+  const [welcoming, setWelcoming] = useState(false);
+  // A message submitted while welcome suggestions load is kept and sent right after them.
+  const [queued, setQueued] = useState<string | null>(null);
   useEffect(() => {
     if (!welcome || welcomed.current || detail?.turns.length) return;
     const timer = window.setTimeout(() => {
-      if (welcomed.current) return;
+      if (welcomed.current || active.current) return;
       welcomed.current = true;
-      void send(undefined, { text: welcomeText, selection: { kind: "welcome", ref: "start" } });
+      setWelcoming(true);
+      void send(undefined, { text: welcomeText, selection: { kind: "welcome", ref: "start" } }).finally(() => setWelcoming(false));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  });
+  useEffect(() => {
+    if (!queued || welcoming || busy || running || active.current) return;
+    const timer = window.setTimeout(() => {
+      setQueued(null);
+      void send(undefined, { text: queued, restore: true });
     }, 0);
     return () => window.clearTimeout(timer);
   });
@@ -253,8 +265,13 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
     }
   }
 
-  async function send(event?: FormEvent<HTMLFormElement>, override?: { text: string; selection?: Selection }) {
+  async function send(event?: FormEvent<HTMLFormElement>, override?: { text: string; selection?: Selection; restore?: boolean }) {
     event?.preventDefault();
+    if (!override && welcoming) {
+      const typed = draft.trim();
+      if (typed && typed.length <= 2_000) { setQueued(typed); setDraft(""); }
+      return;
+    }
     const text = override ? override.text : draft.trim();
     if (!text || busy || running || cartLock.current || text.length > 2_000 || active.current) return;
 
@@ -267,12 +284,15 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
     let done = false;
 
     try {
+      const welcomeTurn = override?.selection?.kind === "welcome";
       if (!id) {
-        const room = await createThread();
+        const room = await createThread(welcomeTurn);
         id = room.id;
         setRoomId(id);
-        window.history.replaceState(null, "", `/genie/${id}`);
       }
+      // The automatic welcome never rewrites the address: a navigation the customer starts while
+      // it loads must win. The thread URL is set on the customer's own first message instead.
+      if (!welcomeTurn && window.location.pathname === "/genie") window.history.replaceState(null, "", `/genie/${id}`);
       const revision = detail?.revision ?? 0;
       const existing = retry.current;
       const clientId = existing && existing.roomId === id && existing.text === text && existing.revision === revision
@@ -298,8 +318,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
       });
       if (!response.ok) {
         const result = await response.json();
+        // An automatic welcome that is no longer wanted (the thread already started) is dropped quietly.
+        if (welcomeTurn) { setPending(null); return; }
         setNotice(result.error?.message ?? "Could not send that message.");
         setPending(null);
+        if (override?.restore) setDraft(text);
         return;
       }
 
@@ -521,9 +544,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, welcome = false 
             }}
             maxLength={2_000} rows={2} placeholder="Tell Genie what you're looking for" className="w-full resize-y rounded-lg bg-card p-2 select-text placeholder:text-muted-foreground" />
           <div className="flex items-center justify-between gap-3">
-            <p role="status" className="text-sm text-muted-foreground">{notice || (busy || running ? "Working on it…" : "")}</p>
-            {busy ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
-              : <Button className="h-11" type="submit" disabled={!draft.trim() || running}><ArrowUp aria-hidden="true" /> Send</Button>}
+            <p role="status" className="text-sm text-muted-foreground">
+              {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" : "")}
+            </p>
+            {busy && !welcoming ? <Button className="h-11" variant="outline" type="button" onClick={() => active.current?.abort()}><Square aria-hidden="true" /> Stop</Button>
+              : <Button className="h-11" type="submit" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" /> Send</Button>}
           </div>
           <p id="discovery-privacy" className="mt-2 text-xs text-muted-foreground">Chat text may be sent to Groq for discovery.</p>
         </form>

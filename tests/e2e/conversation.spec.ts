@@ -4,6 +4,7 @@ import { eq, inArray } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { openGenie } from "./welcome";
 
 // Reserved fixture IDs: one Chennai restaurant with fourteen vegetarian dishes
 // and one non-vegetarian dish, so lists page, replacements exist and the full
@@ -53,7 +54,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
 
   test("numbers, pages, swaps and recovers without losing the cart", async ({ page, baseURL }) => {
     await register(page, baseURL!);
-    await page.goto("/genie");
+    await openGenie(page);
     async function send(text: string) {
       await page.getByLabel("Message Genie").fill(text);
       const response = page.waitForResponse((r) => r.url().endsWith("/api/chat") && r.request().method() === "POST");
@@ -64,7 +65,9 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     const cart = page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) });
 
     await send("Show me carousel curry");
-    const first = page.getByRole("list", { name: "Matching dishes" }).first();
+    // The search list (after any welcome list), pinned by position so later lists never replace it.
+    const lists = page.getByRole("list", { name: "Matching dishes" });
+    const first = lists.nth((await lists.count()) - 1);
     await expect(first.getByRole("article", { name: /^Option 1: Carousel Curry/ })).toBeVisible();
     expect(await first.getByRole("listitem").count()).toBeGreaterThan(3);
 
