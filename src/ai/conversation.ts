@@ -741,17 +741,22 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
 
   // ---- P07.6 preference memory -----------------------------------------------------------
   type Label = { badge: NonNullable<ListItem["badge"]>; reason: string };
-  const menus = new Map<string, { restaurant: Restaurant; dishes: Dish[] } | null>();
+  const menus = new Map<string, { restaurant: Restaurant; dishes: Dish[]; complete: boolean } | null>();
 
   /** Confirm an exact remembered dish against the current offer: the search pool, else one scoped menu read. */
-  async function verify(candidate: ReorderEvidence, pool: readonly Offer[]): Promise<Offer | null> {
+  /**
+   * The current offer for a remembered dish. "unavailable" means a checked menu does not list it
+   * under the current restrictions; "unchecked" means the turn's menu or call budget ran out first
+   * (or the menu was only partly read), so nothing may be claimed about it either way.
+   */
+  async function verify(candidate: ReorderEvidence, pool: readonly Offer[]): Promise<Offer | "unavailable" | "unchecked"> {
     const listed = pool.find((offer) => offer.best.dish_id === candidate.dishId);
     if (listed) return listed;
     if (!menus.has(candidate.restaurantId)) {
-      if (calls >= limit - 1 || menus.size >= 3) return null;
+      if (calls >= limit - 1 || menus.size >= 3) return "unchecked";
       try {
         const menu = await call("get_menu", { restaurant_id: candidate.restaurantId, filters: reads(), limit: batchSize });
-        menus.set(candidate.restaurantId, { restaurant: menu.restaurant, dishes: menu.dishes });
+        menus.set(candidate.restaurantId, { restaurant: menu.restaurant, dishes: menu.dishes, complete: menu.next_offset === null });
       } catch (error) {
         if (!(error instanceof CommerceError)) throw error;
         menus.set(candidate.restaurantId, null);
@@ -759,7 +764,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     const menu = menus.get(candidate.restaurantId);
     const dish = menu?.dishes.find((entry) => entry.dish_id === candidate.dishId);
-    return menu && dish ? { restaurant: menu.restaurant, best: dish } : null;
+    if (menu && dish) return { restaurant: menu.restaurant, best: dish };
+    return menu && !menu.complete ? "unchecked" : "unavailable";
   }
 
   function reorderLabel(evidence: ReorderEvidence, offer: Offer, usual: boolean): Label {
@@ -791,7 +797,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     for (const candidate of candidates.slice(0, 6)) {
       if (exclude?.length && exclude.some((value) => dishProfile(candidate.name).base === value || dishProfile(candidate.name).families.includes(value))) continue;
       const offer = await verify(candidate, pool);
-      if (offer) return { offer, label: reorderLabel(candidate, offer, candidate === usual) };
+      if (typeof offer === "object") return { offer, label: reorderLabel(candidate, offer, candidate === usual) };
     }
     return null;
   }
@@ -840,28 +846,42 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const offers: Offer[] = [];
     const labels = new Map<string, Label>();
     const missing: ReorderEvidence[] = [];
+    const unchecked: ReorderEvidence[] = [];
     for (const candidate of candidates) {
       const offer = await verify(candidate, []);
-      if (offer) { offers.push(offer); labels.set(offer.best.dish_id, reorderLabel(candidate, offer, tops.length === 1)); } else missing.push(candidate);
+      if (typeof offer === "object") { offers.push(offer); labels.set(offer.best.dish_id, reorderLabel(candidate, offer, tops.length === 1)); }
+      else (offer === "unchecked" ? unchecked : missing).push(candidate);
     }
     const note = kind === "usual" && !tops.length ? "You haven't ordered anything more than once yet. " : "";
+    // More tied favourites than this turn can check: never present a subset as the whole set.
+    const tiedLead = tops.length > candidates.length ? "You've ordered several dishes equally often, including " : "You've ordered ";
+    const notChecked = unchecked.length
+      ? " I couldn't check " + joinWords(unchecked.map((entry) => entry.name)) + " just now — ask me again or open " + (unchecked.length === 1 ? "its" : "their") + " restaurant's menu."
+      : "";
+    if (!offers.length && !missing.length) {
+      // Nothing could be checked this turn: name the remembered dishes without guessing price or availability.
+      if (tops.length > 1) return end(tiedLead + joinWords(unchecked.map((entry) => entry.name)) + " equally often, but I couldn't check them just now. Which one would you like? I'll check it first.");
+      const first = unchecked[0];
+      const lead = kind === "usual" && tops.length ? "Your usual is " : note + "Last time you ordered ";
+      return end(lead + first.name + ", but I couldn't check its current price and availability just now. Ask me again in a moment, or open its restaurant's menu.");
+    }
     if (!offers.length) {
       // Explain the conflict and offer verified alternatives; a similar dish never replaces it silently.
-      const first = candidates[0];
+      const first = missing[0];
       const why = "isn't available with your current settings — the restaurant may be closed, or it no longer fits your restrictions, budget or cart";
       const query = baseDishName(first.name);
       const similar = calls < limit ? await call("search_restaurants", { filters: { ...reads(), query }, limit: pageSize, group: "dish" }).catch(() => null) : null;
       const others = similar?.matches.filter((offer) => offer.best.dish_id !== first.dishId) ?? [];
       if (others.length) showBatch(others, { query, group: "dish" }, { next_offset: similar!.next_offset, matching: similar!.matching, title: "Similar to " + first.name });
-      return end(note + first.name + " " + why + "." + (others.length ? " Here are similar options that do fit." : " What would you like instead?"));
+      return end(note + first.name + " " + why + "." + (others.length ? " Here are similar options that do fit." : " What would you like instead?") + notChecked);
     }
     showList("recommendations", offers, { group: "dish" }, { next_offset: null, matching: offers.length, title: kind === "usual" && tops.length ? "Your usual" : "Order again" }, false, labels);
     const gone = missing.length ? " " + joinWords(missing.map((entry) => entry.name)) + (missing.length === 1 ? " isn't" : " aren't") + " available with your current settings." : "";
-    if (tops.length > 1 && offers.length > 1) {
-      return end("You've ordered " + joinWords(offers.map((offer) => offer.best.name)).replace(/ and ([^,]*)$/, " and $1") + " equally often. Which one would you like?" + gone);
+    if (tops.length > 1 && offers.length + unchecked.length > 1) {
+      return end(tiedLead + joinWords([...offers.map((offer) => offer.best.name), ...unchecked.map((entry) => entry.name)]) + " equally often. Which one would you like?" + gone + notChecked);
     }
     const lead = kind === "usual" && tops.length ? "Your usual is " : note + "Last time you ordered ";
-    return end(lead + joinWords(offers.map((offer) => offer.best.name + " from " + offer.restaurant.name + " (" + rupees(offer.best.price) + " now)")) + "." + gone
+    return end(lead + joinWords(offers.map((offer) => offer.best.name + " from " + offer.restaurant.name + " (" + rupees(offer.best.price) + " now)")) + "." + gone + notChecked
       + " Tell me which to add, or tap Add to cart — nothing is ordered until you review and confirm.");
   }
 

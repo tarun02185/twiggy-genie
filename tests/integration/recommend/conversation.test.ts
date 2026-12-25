@@ -172,6 +172,47 @@ describe.skipIf(!testDatabaseUrl)("P07.6 personalized Genie conversations", { ti
     expect(modelCalls).not.toHaveBeenCalled();
   });
 
+  it("never guesses or denies a favourite when the menu or call budget runs out", async ({ skip }) => {
+    if (!seeded) skip();
+    flags(true, false);
+    const unavailable = /isn't available|aren't available|don't have a delivered order|nothing to repeat|haven't ordered anything more than once/;
+    try {
+      // No budget for any menu check: the usual is named, nothing is priced, claimed absent or added.
+      vi.stubEnv("MCP_MAX_CALLS", "1");
+      const single = await web();
+      for (const seconds of [3_600, 7_200]) await deliver(single.me.ownerId, ["D1815"], seconds);
+      const usual = await single.send("my usual");
+      expect(usual.last.assistant_text).toBe("Your usual is Kadai Paneer (Regular), but I couldn't check its current price and availability just now. Ask me again in a moment, or open its restaurant's menu.");
+      expect(usual.last.assistant_text).not.toMatch(unavailable);
+      expect(usual.last.result?.offers ?? []).toEqual([]);
+      expect(usual.state.cartVersion).toBe(0);
+      const again = await single.send("order again");
+      expect(again.last.assistant_text).toMatch(/^Last time you ordered Kadai Paneer \(Regular\), but I couldn't check/);
+      expect(again.last.assistant_text).not.toMatch(unavailable);
+
+      // Budget for one menu: the checked favourite is shown, the other is named as unchecked, not unavailable.
+      vi.stubEnv("MCP_MAX_CALLS", "2");
+      const tied = await web();
+      for (const [dish, seconds] of [["D1815", 3_600], ["D2114", 7_200], ["D1815", 10_800], ["D2114", 14_400]] as const) await deliver(tied.me.ownerId, [dish], seconds);
+      const ask = await tied.send("my usual please");
+      expect(ask.last.assistant_text).toMatch(/equally often\. Which one would you like\?/);
+      expect(ask.last.assistant_text).toMatch(/I couldn't check (?:Kadai Paneer|Mysore Masala Dosa) \(Regular\) just now/);
+      expect(ask.last.assistant_text).not.toMatch(unavailable);
+      expect(ask.last.result?.offers).toHaveLength(1);
+      expect(ask.state.cartVersion).toBe(0);
+    } finally {
+      vi.stubEnv("MCP_MAX_CALLS", "6");
+    }
+
+    // More tied favourites than one turn checks: presented as "including", never as the complete set.
+    const many = await web();
+    for (const dish of ["D1815", "D2114", "D2421", "D0618"]) for (const seconds of [3_600, 7_200]) await deliver(many.me.ownerId, [dish], seconds + Number(dish.slice(1)));
+    const several = await many.send("my usual");
+    expect(several.last.assistant_text).toMatch(/^You've ordered several dishes equally often, including .+\. Which one would you like\?/);
+    expect(several.last.result?.offers?.length).toBeLessThanOrEqual(3);
+    expect(several.state.cartVersion).toBe(0);
+  });
+
   it("hides a newly restricted favourite and explains a direct request (R15)", async ({ skip }) => {
     if (!seeded) skip();
     flags(true, true, at("13:00"));
