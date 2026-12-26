@@ -1764,8 +1764,15 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const title = query ? "Options for " + query : prefer?.meal ? prefer.meal[0].toUpperCase() + prefer.meal.slice(1) + " ideas" : "Recommendations";
     if (batched) showBatch(eligible, request, { next_offset: nextOffset, matching: matchingCount, title });
     else showList("recommendations", shownOffers, request, { next_offset: nextOffset, matching: matchingCount, title });
-    if (needsClarification) return end(say("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". Which would you like, or what should I change?",
-      "Yeh rahe kuch " + (query ? query + " " : "") + "options jo " + (summary() || "aapki profile") + " mein fit hote hain. Kaunsa chahiye, ya kya badlun?"));
+    // P09-R4: "chicken biryani for two" keeps the servings for whichever option is chosen next,
+    // including when the model asked for clarification instead of a plain search.
+    const servings = servingsHint(text);
+    const keepServings = () => { if (servings) state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: servings, ...expiry() }; };
+    if (needsClarification) {
+      keepServings();
+      return end(say("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". " + (servings ? "Which one should I add for " + countWord(servings) : "Which would you like") + ", or what should I change?",
+        "Yeh rahe kuch " + (query ? query + " " : "") + "options jo " + (summary() || "aapki profile") + " mein fit hote hain. " + (servings ? servings + " plates ke liye kaunsa daalun" : "Kaunsa chahiye") + ", ya kya badlun?"));
+    }
     if (food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end(say("Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?"));
       if (!delegated && food.dish && (eligible.length > 1 || result.next_offset !== null)) {
@@ -1790,9 +1797,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const total = matchingCount ?? shown;
     const noun = group === "restaurant" ? "restaurant" : "option";
     const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, noun);
-    // P09-R4: "chicken biryani for two" keeps the servings for whichever option is chosen next.
-    const servings = servingsHint(text);
-    if (servings) state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: servings, ...expiry() };
+    keepServings();
     const ask = servings ? say(" Which one should I add for " + countWord(servings) + "?", " " + servings + " plates ke liye kaunsa daalun?") : "";
     // P09-R5: results that only share a restaurant name or cuisine are never presented as the named dish.
     if (unmatchedDishQuery(query, shownOffers.map((offer) => offer.best.name))) {

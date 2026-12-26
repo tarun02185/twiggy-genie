@@ -156,6 +156,14 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     // The model clarifies with no query: the message's own food word is confirmed by search.
     const guessed = await owner.send("I'm craving something comforting with idli");
     expect(guessed.last.assistant_text).toMatch(/^Here are some idli options/);
+    // P09-R4 (case 8 variance): servings survive the model's clarification path too.
+    const forTwo = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
+    const shared = await forTwo.send("I'm craving a comforting dosa dish for two");
+    expect(shared.last.assistant_text).toMatch(/^Here are some dosa options.*Which one should I add for two, or what should I change\?$/);
+    expect(shared.state.pending).toMatchObject({ kind: "clarify", action: "add", quantity: 2 });
+    const second = shared.last.result!.offers[1].best;
+    const chosen = await forTwo.send("Option 2", { selection: { kind: "choice", ref: second.dish_id } });
+    expect(chosen.last.result?.cart?.items).toEqual([expect.objectContaining({ dish_id: second.dish_id, quantity: 2 })]);
     const vague = await owner.send("I'm craving something nice");
     expect(vague.last.assistant_text).toMatch(/^What would you like to eat\?/);
     const fresh = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
