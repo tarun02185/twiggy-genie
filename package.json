@@ -19,7 +19,8 @@
     "db:seed": "tsx scripts/seed.ts",
     "data:audit": "tsx scripts/audit.ts",
     "smoke": "tsx scripts/smoke.ts",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "eval:feasibility": "tsx scripts/evaluation/feasibility-cli.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "4.0.148",
