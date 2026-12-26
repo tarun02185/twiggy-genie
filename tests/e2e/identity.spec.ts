@@ -90,10 +90,16 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await expect(page).toHaveURL(genieHome);
 
   await page.getByRole("link", { name: "Profile" }).click();
+  await expect(page.getByRole("heading", { name: "Profile", exact: true })).toBeVisible();
   await page.setViewportSize({ width: 360, height: 800 });
-  const logo = await page.getByRole("link", { name: "Twiggy Genie" }).boundingBox();
-  const logout = await page.getByRole("button", { name: "Sign out" }).boundingBox();
-  expect(logo!.x + logo!.width).toBeLessThanOrEqual(logout!.x);
+  const header = page.getByRole("banner");
+  const logo = header.getByRole("link", { name: "Twiggy Genie", exact: true });
+  const logout = header.getByRole("button", { name: "Sign out" });
+  await expect(logo).toBeVisible();
+  await expect(logout).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const rightEdge = await logo.evaluate(node => node.getBoundingClientRect().right);
+  expect(rightEdge).toBeLessThanOrEqual(await logout.evaluate(node => node.getBoundingClientRect().left));
   await page.getByRole("tab", { name: "Preferences" }).focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("textbox", { name: "Connection label" })).toBeVisible();
