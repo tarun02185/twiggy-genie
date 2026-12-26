@@ -168,10 +168,11 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
         <ul className="mt-3 space-y-3" aria-label="Order items">{snapshot.cart.items.map((line) => {
           const { base, variant } = displayDish(line.name);
           return (
-            <li key={line.dish_id} className="flex items-center gap-4">
-              <DishArt name={line.name} size="thumb" className="h-20 w-24 shrink-0 rounded-xl sm:h-24 sm:w-32" />
+            <li key={line.dish_id} className={cn("flex items-center gap-3 sm:gap-4",
+              line.quantity > 1 && "max-sm:grid max-sm:grid-cols-[auto_1fr] max-sm:gap-y-1")}>
+              <DishArt name={line.name} size="thumb" className="row-span-2 h-16 w-[76px] shrink-0 rounded-xl min-[390px]:h-20 min-[390px]:w-24 sm:h-24 sm:w-32" />
               <div className="min-w-0 flex-1">
-                <p className="text-lg font-semibold leading-6">{line.quantity} × {base}</p>
+                <p className="text-lg font-semibold leading-6 break-words">{line.quantity} × {base}</p>
                 <p className="text-base text-muted-foreground">{[variant, line.quantity > 1 ? `${rupees.format(line.unit_price)} each` : null].filter(Boolean).join(" · ")}</p>
               </div>
               <p className="text-lg font-semibold tabular-nums">{rupees.format(line.subtotal)}</p>

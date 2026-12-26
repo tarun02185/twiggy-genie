@@ -107,3 +107,33 @@ Reviewed the complete `c754e31..f023a68` diff across `369d17e`, `f3b2b2c` and `f
 ### Release assessment
 
 Local P08 checks passed. The candidate is ready for authorised hosted verification. Release sign-off remains open pending that gate. Real microphones and permission prompts, live providers, manual screen reader use, native browser zoom, Safari and Firefox remain unverified. Missing illustrations retain the approved fallback. No dependency, infrastructure or artwork changes in this review. No push, CI run, deployment or P09 work.
+
+## P08.2 · Dish artwork and visual polish
+
+### Artwork and catalogue
+
+Visually compared the eight supplied sheets with the prompt guide and checked the labelled contact sheet against all six existing dishes. All 40 new servings matched their intended positions. The sheets had real alpha, some faint background noise and uneven spacing. A fixed grid would have clipped several rims and handles. Measured each silhouette, cleaned low-opacity noise, retained openings in the handles and exported proportional transparent WebPs with narrow padding and 176 px wide thumbnails. The six original pairs are unchanged. No regeneration was needed.
+
+| Check | Local result |
+|---|---|
+| Canonical dish bases | 46 of 46, including separate triangular Masala Dosa and rolled Mysore Masala Dosa |
+| Seed offers | 3,000 of 3,000. A separate read of the isolated PostgreSQL seed matched every ID and name, including 91 Coastal offers, 77 with a second suffix. |
+| Missing, duplicate or incorrect artwork | None found across 46 labelled illustrations and their matching thumbnails |
+| Optimized dish assets | 92 WebPs, 2,493,966 bytes including thumbnails. Largest file was `fish-fry.webp` at 50,194 bytes. The three non-dish pairs are excluded. |
+
+Run `npm test -- tests/unit/dish-art.test.ts --silent=false --reporter=verbose` to print the counts and sizes. The asset check always runs. The offer check uses the same validated CSV and JSON input as the seed command and skips when the local dataset is absent. The tests compare the resolver to the canonical recommendation table, check file hashes and compare decoded thumbnails with their full-size counterparts. Visual review establishes the subject of each illustration.
+
+### Presentation
+
+- Only the display resolver maps names to local artwork. Regular, Large, Combo and Special variants share a base. Veg Thali (Coastal) also resolves with a second suffix. The original offer, visible qualifiers, dietary metadata and scoring stay intact.
+- The first welcome card loads eagerly. Other dish images use browser lazy loading. Cards fit the full serving within the reserved field. Failed loads and unknown dishes use the decorative bowl and sprig fallback. A Playwright regression holds and aborts image requests, checks the field geometry and compares requests with the three rendered cards.
+- Menu rows, carts, both review paths and both receipt views use small assets. The tiffin and preparation pot remain in their original locations. At 360 px a narrower review thumbnail keeps the quantity beside a long name. Multi-portion lines put the subtotal below the description on phones.
+- Inspected local Chromium captures at 360, 390, 768, 1024 and 1440 CSS px. Checked available and unavailable menu rows, cart sheets and panels, approval, chat receipts and order detail. No broken visible images or page overflow in 28 seeded journey captures. A separate ₹2,860 personal review passed axe WCAG A/AA checks at all five widths. Local evidence stays under `reports/p08-2/`, including `contact-sheet.png`.
+
+### Local verification
+
+Chromium decoded all 92 WebPs in a separate check of transparent corners and outer edges. The application requested three dish files on the sampled welcome screen. The full Hyderabad journey through order detail requested five distinct dish illustrations and five thumbnails, plus the tiffin and pot.
+
+ESLint, TypeScript and the 31-route production build passed. Vitest passed 399 tests with five opt-in live tests skipped. Browser tests used isolated PostgreSQL, real HTTP MCP, fixture language and speech providers and simulated microphone input. With all five optional features enabled, Chromium passed 40 tests and skipped the voice-off case. The subsequent mobile multi-portion adjustment was checked on the personal review at all five widths. The final flags-off run passed 22 tests and skipped 19.
+
+No backend, dependency or migration changes. No push, remote CI, deployment, live provider calls or P09 work. Hosted, physical-device and cross-browser verification remain outside this local pass.

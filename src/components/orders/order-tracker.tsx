@@ -12,7 +12,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 import { displayDish } from "../../lib/dish-art";
 import { rupees } from "../../lib/format";
-import { Illustration } from "../brand/dish-art";
+import { DishArt, Illustration } from "../brand/dish-art";
 const clock = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit" });
 type Response = { data?: Order; error?: { code: string; message: string } };
 const CANCEL_WINDOW_MS = 45_000;
@@ -178,8 +178,9 @@ export function OrderTracker({ initial, live = false, compact = false, action }:
     <ul aria-label="Ordered items" className="space-y-3">{order.items.map((line) => {
       const { base, variant } = displayDish(line.name);
       return (
-        <li className="flex items-start justify-between gap-3" key={line.dish_id}>
-          <span className="min-w-0"><span className="block text-lg font-semibold leading-6">{line.quantity} × {base}</span>
+        <li className="flex items-start gap-3" key={line.dish_id}>
+          <DishArt name={line.name} size="thumb" className="h-12 w-14 shrink-0 rounded-lg sm:h-14 sm:w-16" />
+          <span className="min-w-0 flex-1 break-words"><span className="block text-lg font-semibold leading-6">{line.quantity} × {base}</span>
             {variant && <span className="block text-base text-muted-foreground">{variant}</span>}</span>
           <span className="text-lg font-semibold tabular-nums">{rupees.format(line.subtotal)}</span>
         </li>

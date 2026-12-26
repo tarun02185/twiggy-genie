@@ -33,13 +33,15 @@ export function allergenText(allergens: Allergen[]) {
 
 type CardReason = NonNullable<ChatResult["reasons"]>[number];
 
-function OfferCard({ offer, position, swapping, actions, reason }: { offer: Offer; position: number; swapping: boolean; actions: OfferActions; reason?: CardReason }) {
+function OfferCard({ offer, position, swapping, actions, reason, eager }: {
+  offer: Offer; position: number; swapping: boolean; actions: OfferActions; reason?: CardReason; eager: boolean;
+}) {
   const { base, variant } = displayDish(offer.best.name);
   const dish = offer.best;
   return (
     <article aria-label={`Option ${position}: ${dish.name}`} className="flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_1px_2px_rgba(50,21,42,0.04)]">
       <div className="relative">
-        <DishArt name={dish.name} className="h-40 @[34rem]/list:h-44 @[52rem]/list:h-48" />
+        <DishArt name={dish.name} eager={eager} className="h-40 @[34rem]/list:h-44 @[52rem]/list:h-48" />
         <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2 pr-3">
           <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg bg-card text-lg font-bold shadow-sm">{position}</span>
           {reason?.badge && <span className="inline-flex min-h-8 items-center gap-1 rounded-full bg-card/95 px-3 text-sm font-semibold shadow-sm"><Check aria-hidden="true" className="size-4 text-tomato-ink" />{reason.badge}</span>}
@@ -136,7 +138,8 @@ export function OfferCarousel({ offers, list, reasons, swapping, latest, actions
         className="-mx-1 flex snap-x snap-mandatory scroll-px-1 gap-4 overflow-x-auto overscroll-x-contain px-1 pt-1 pb-3 [scrollbar-width:thin] focus-visible:outline-offset-4">
         {offers.map((offer, index) => (
           <li key={offer.best.dish_id} className="shrink-0 grow-0 basis-[86%] snap-start @[34rem]/list:basis-[calc(50%-0.5rem)] @[52rem]/list:basis-[calc(33.333%-0.667rem)]">
-            <OfferCard offer={offer} position={start + index} swapping={swapping} actions={actions} reason={explained.get(offer.best.dish_id)} />
+            <OfferCard offer={offer} eager={heading === "hero" && index === 0} position={start + index}
+              swapping={swapping} actions={actions} reason={explained.get(offer.best.dish_id)} />
           </li>
         ))}
         {latest && list?.next_offset != null && (

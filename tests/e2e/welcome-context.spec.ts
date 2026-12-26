@@ -54,6 +54,35 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     } finally { await pool.end(); }
   });
 
+  test("welcome requests only displayed dish art and preserves the field when a load fails", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const requested = new Set<string>();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/art/*.webp", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      requested.add(path);
+      await pending;
+      await route.abort();
+    });
+    await openGenie(page);
+    const cards = page.getByRole("region", { name: "Lunch ideas for you" }).getByRole("article");
+    const images = cards.locator("img");
+    await expect(images).toHaveCount(3);
+    await expect(images.first()).toHaveAttribute("loading", "eager");
+    await expect(images.nth(1)).toHaveAttribute("loading", "lazy");
+    const displayed = await images.evaluateAll(nodes => nodes.map(node => new URL((node as HTMLImageElement).src).pathname));
+    const field = cards.first().locator("div[aria-hidden=true]").first();
+    const before = await field.boundingBox();
+    release();
+    await expect(cards.first().locator("img")).toHaveCount(0);
+    await expect(field.locator("svg").first()).toBeVisible();
+    expect(await field.boundingBox()).toEqual(before);
+    expect(requested.has(displayed[0])).toBe(true);
+    expect([...requested].filter(path => !displayed.includes(path))).toEqual([]);
+  });
+
   test("a fresh search after welcome owns the next ordinal", async ({ page, baseURL }) => {
     await register(page, baseURL!);
     await openGenie(page);
