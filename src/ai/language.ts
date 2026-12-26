@@ -100,7 +100,10 @@ const descriptive = new Set(["something", "anything", "dish", "dishes", "food", 
   "breakfast", "lunch", "dinner", "supper", "snack", "snacks", "idea", "ideas", "suggestion", "suggestions", "today", "tonight",
   // Restaurant-level phrasing: "restaurants serving dosa" searches for dosa.
   "restaurant", "restaurants", "place", "places", "outlet", "outlets", "eatery", "eateries", "joint", "joints", "serving", "serve", "serves",
-  "selling", "sell", "sells", "offering", "offer", "offers", "that", "which", "where", "near", "nearby", "having", "has", "have"]);
+  "selling", "sell", "sells", "offering", "offer", "offers", "that", "which", "where", "near", "nearby", "having", "has", "have",
+  // Diet and restriction words are hard filters, never dish names (P09-R2: "light jain lunch" searched "jain").
+  // "veg" stays: dish names such as "Veg Dum Biryani" contain it.
+  "jain", "vegetarian", "vegan", "eggetarian", "nonveg", "free", "gluten", "dairy", "lactose", "allergy", "allergic"]);
 
 /** Keep the food words of a model-proposed query: "paneer comforting dish" → "paneer". */
 export function foodTerms(query: string | undefined) {
@@ -114,10 +117,19 @@ const connectors = new Set(["but", "with", "without", "for", "a", "an", "the", "
 const chatter = new Set(["i", "im", "i'm", "m", "me", "my", "we", "us", "our", "you", "your", "it", "is", "am", "are", "be", "to", "and", "or",
   "want", "wanna", "would", "like", "love", "feel", "feeling", "need", "have", "having", "eat", "eating", "get", "order", "show", "find",
   "give", "today", "tonight", "now", "just", "maybe", "in", "mood", "on", "at", "can", "could", "please", "pls", "hungry", "so", "that",
-  "something", "anything", "dinner", "lunch", "breakfast", "snack", "dessert", "lot", "bit", "little", "not", "too", "make", "do", "what"]);
+  "something", "anything", "dinner", "lunch", "breakfast", "snack", "lot", "bit", "little", "not", "too", "make", "do", "what"]);
 
 /** Candidate food words from free text when the model proposes none; only used if a search confirms them. */
 export function foodWordsFromText(text: string) {
   const words = text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter((word) => word && !chatter.has(word));
   return foodTerms(words.join(" "));
+}
+
+/**
+ * A category the customer named in their own words, searched when neither the parser nor the model
+ * produced dish words (P09-R6: "a dessert under 150" lost "dessert" and showed street food). The
+ * search verifies it against cuisines, so an unmatched category yields an honest "couldn't find".
+ */
+export function categoryQuery(text: string): string | undefined {
+  return /\b(?:desserts?|sweets|sweet dish(?:es)?|mithai(?:s)?)\b/i.test(text) ? "dessert" : undefined;
 }

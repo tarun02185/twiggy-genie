@@ -58,7 +58,8 @@ export function queryTier(offer: Offer, query: string, menu: boolean): number | 
   const restaurant = normalizedName(offer.restaurant.name);
   const terms = query.split(" ");
   const dishWords = new Set(dish.split(" "));
-  const has = (words: Set<string>, term: string) => words.has(term) || (term.endsWith("s") && words.has(term.slice(0, -1)));
+  // Plural-tolerant both ways: "dosas" finds "Dosa", and "dessert" finds the "Desserts" cuisine (P09-R3).
+  const has = (words: Set<string>, term: string) => words.has(term) || words.has(term + "s") || (term.endsWith("s") && words.has(term.slice(0, -1)));
   if (dish === query || (!menu && restaurant === query)) return 0;
   if (terms.every((term) => has(dishWords, term))) return 1;
   if (menu) return null;

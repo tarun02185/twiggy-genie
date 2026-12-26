@@ -17,17 +17,17 @@ import { configuredMcpEndpoint } from "../mcp/endpoint";
 import { ChatError, type ChatContext } from "../server/chat-context";
 import { completeApprovedGenieReview } from "../server/reviews";
 import { issueDiscoveryCredential } from "../server/credentials";
-import { discoveryConstraints, spicyWords } from "./discovery-input";
+import { discoveryConstraints, reconcileLimits, spicyWords } from "./discovery-input";
 import { proposeIntent, type Proposal } from "./discovery-workflow";
 import { actionClause, bareAction, checkedCondition, contradictsNegation, englishCondition, hasCondition, incrementCue, mentionsCount, quantityNegation, type Condition } from "./guards";
 import { detectLocale, hi, hinglishCommand, hinglishEnabled, hinglishFood, hiQuantity } from "./hinglish";
 import { minimizeForModel, nothingToInterpret } from "./minimize";
 import {
-  backIntent, budgetIntent, compareIntent, countWord, escapeIntent, foodTerms, foodWordsFromText, joinWords, moreIntent, pluralize, quantityOf,
+  backIntent, budgetIntent, categoryQuery, compareIntent, countWord, escapeIntent, foodTerms, foodWordsFromText, joinWords, moreIntent, pluralize, quantityOf,
   refinement, restrictionSummary, rupees, type BudgetIntent, type Refinement,
 } from "./language";
 import { isPronoun, mentionedPositions, resolveIn, type Referable } from "./references";
-import { affirmative, editIntent, hasExplicitFoodIntent, namedMatch, negative, requestedFood, requestedQuantity } from "./turn-intent";
+import { affirmative, editIntent, hasExplicitFoodIntent, namedMatch, negative, requestedFood, requestedQuantity, servingsHint, unmatchedDishQuery } from "./turn-intent";
 
 type Claim = Extract<Awaited<ReturnType<typeof claimTurn>>, { kind: "new" }>;
 type Revision = { max_total?: number | null; max_price?: number | null };
@@ -1675,12 +1675,15 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (needsClarification && !food?.query && !foodTerms(plan.query) && !guessed && !hot && !Object.keys(parsed.hard).length && !exclude && !searchable) {
       return end(say("What would you like to eat? A dish, a cuisine or a budget is enough to start.", hi.start));
     }
-    for (const key of ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const) {
-      if (parsed.hard[key] !== undefined && plan.hard[key] !== undefined && parsed.hard[key] !== plan.hard[key]) {
-        return end(say("Which " + (key === "max_eta" ? "delivery time in minutes" : key.includes("spice") ? "spice level" : "price limit") + " should I use?",
-          "Kaunsi " + (key === "max_eta" ? "delivery time (minutes mein)" : key.includes("spice") ? "spice level" : "price limit") + " rakhun?"));
-      }
+    // The customer's own words set the limits. A model copy of the same limit is dropped; a real
+    // disagreement is asked about (P09-R1: "under 350" parsed as ₹349 versus a proposed 350).
+    const limits = reconcileLimits(parsed.hard, plan.hard);
+    if ("conflict" in limits) {
+      const key = limits.conflict;
+      return end(say("Which " + (key === "max_eta" ? "delivery time in minutes" : key.includes("spice") ? "spice level" : "price limit") + " should I use?",
+        "Kaunsi " + (key === "max_eta" ? "delivery time (minutes mein)" : key.includes("spice") ? "spice level" : "price limit") + " rakhun?"));
     }
+    plan.hard = limits.proposal;
     if ((plan.hard.diet && parsed.hard.diet && plan.hard.diet !== parsed.hard.diet)
       || (plan.target_id && !state.choices.includes(plan.target_id) && plan.target_id !== state.focus)) return end(say("Which dish and restrictions should I use?", "Kaunsi dish aur kaunsi restrictions rakhun?"));
     if (food?.quantity && plan.quantity !== undefined && plan.quantity !== food.quantity) return end(say("How many servings would you like?", "Kitni plates chahiye?"));
@@ -1710,7 +1713,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     if (plan.action === "view") { const cart = await liveCart(); return end(cartLine(cart)); }
     if (!["search", "add", "clarify", "menu"].includes(plan.action)) return end(say("Would you like to find a dish or change your cart?", "Koi dish dhoondhni hai ya cart badalna hai?"));
     // Model queries can carry adjectives ("paneer comforting dish"); search on the food words only.
-    const query = foodTerms(food ? food.query : plan.query) ?? guessed;
+    const query = foodTerms(food ? food.query : plan.query) ?? guessed ?? categoryQuery(text);
     const dishWords = food?.dish ? foodTerms(food.dish) : undefined;
     const prefer = preferenceFor(state.soft);
     const filters: Filters = { ...reads(), query };
@@ -1767,8 +1770,10 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end(say("Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?"));
       if (!delegated && food.dish && (eligible.length > 1 || result.next_offset !== null)) {
         state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: food.quantity, reviewAfterChoice: true, ...expiry() };
-        return end(say("Which option should I add for " + quantityOf(food.quantity, food.dish) + "?",
-          food.quantity + " " + food.dish + " ke liye kaunsa option daalun?"));
+        // Name the dish only when the request named food ("one light jain lunch" is not a dish).
+        const label = dishWords ? quantityOf(food.quantity, food.dish) : food.quantity > 1 ? countWord(food.quantity) : "";
+        return end(say("Which option should I add" + (label ? " for " + label : "") + "?",
+          (label ? (dishWords ? food.quantity + " " + food.dish : String(food.quantity)) + " ke liye kaunsa" : "Kaunsa") + " option daalun?"));
       }
       const pick = itemOf(eligible[0]);
       const added = await runEdit("add", pick.id, food.quantity, { action: "add", dishId: pick.id, quantity: food.quantity, name: pick.name });
@@ -1785,20 +1790,29 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const total = matchingCount ?? shown;
     const noun = group === "restaurant" ? "restaurant" : "option";
     const count = total > shown ? "the top " + shown + " of " + total : pluralize(shown, noun);
+    // P09-R4: "chicken biryani for two" keeps the servings for whichever option is chosen next.
+    const servings = servingsHint(text);
+    if (servings) state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: servings, ...expiry() };
+    const ask = servings ? say(" Which one should I add for " + countWord(servings) + "?", " " + servings + " plates ke liye kaunsa daalun?") : "";
+    // P09-R5: results that only share a restaurant name or cuisine are never presented as the named dish.
+    if (unmatchedDishQuery(query, shownOffers.map((offer) => offer.best.name))) {
+      return end(say("I couldn't find " + query + (scope ? " that fits " + scope : "") + ". Here are the closest matches instead.",
+        query + (scope ? " " + scope + " mein" : "") + " nahi mila. Yeh sabse kareeb wale options hain.") + ask);
+    }
     if (prefer && taste && !exact) {
       const best = shownOffers[0].best.spice_level;
       return end(say("Nothing " + taste + " fits " + (scope || "your restrictions") + ", so here are the closest matches instead — the " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "first few are" : "first is") + " spice " + best + "/5.",
-        "Koi " + taste + " option " + (scope || "aapki restrictions") + " mein fit nahi hua, isliye yeh sabse kareeb wale hain — " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "pehle kuch" : "pehla") + " spice " + best + "/5 hai."));
+        "Koi " + taste + " option " + (scope || "aapki restrictions") + " mein fit nahi hua, isliye yeh sabse kareeb wale hain — " + (shownOffers.filter((offer) => offer.best.spice_level === best).length > 1 ? "pehle kuch" : "pehla") + " spice " + best + "/5 hai.") + ask);
     }
     if (prefer && taste && exact < shown) {
       return end(say("I found " + pluralize(exact, taste + " option") + " that " + (exact === 1 ? "fits " : "fit ") + (scope || "your restrictions") + ", shown first. After that, the options are the closest " + (prefer.min_spice !== undefined ? "milder" : "spicier") + " ones.",
-        exact + " " + taste + " option" + (exact === 1 ? "" : "s") + " " + (scope || "aapki restrictions") + " mein fit hue, woh pehle dikhaye hain. Uske baad sabse kareeb " + (prefer.min_spice !== undefined ? "kam teekhe" : "zyada teekhe") + " options hain."));
+        exact + " " + taste + " option" + (exact === 1 ? "" : "s") + " " + (scope || "aapki restrictions") + " mein fit hue, woh pehle dikhaye hain. Uske baad sabse kareeb " + (prefer.min_spice !== undefined ? "kam teekhe" : "zyada teekhe") + " options hain.") + ask);
     }
     const without = exclude ? ", leaving out " + joinWords(exclude) : "";
     return end(say("Here " + (shown === 1 && total === 1 ? "is one " + noun : "are " + count) + (taste ? " " + taste + " options" : "")
       + (query ? (group === "restaurant" ? " serving " : " for ") + query : prefer?.meal ? " for " + prefer.meal : "") + (scope ? " that fit " + scope : "") + without + ".",
     hi.options(total > shown ? "top " + shown + " (kul " + total + " mein se)" : shown + " " + noun + (shown === 1 ? "" : "s"), query ?? prefer?.meal, scope,
-      exclude ? ", " + joinWords(exclude) + " ke bina" : "")));
+      exclude ? ", " + joinWords(exclude) + " ke bina" : "")) + ask);
   } catch (error) {
     if (error instanceof UncertainEdit) throw error;
     if (controlStarted && !(error instanceof CommerceError) && !(error instanceof ChatError)) throw new UncertainEdit(usage);

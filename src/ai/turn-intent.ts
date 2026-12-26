@@ -1,3 +1,4 @@
+import { dishTable } from "../commerce/dish-map";
 import { normalizedName } from "../commerce/policy";
 
 const numbers = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
@@ -64,13 +65,13 @@ export function requestedFood(text: string) {
   const cleaned = text.trim().replace(/^(?:please |can you |could you )/i, "");
   const match = /^(order|get me|buy|i(?:'d like| would like| want)|find me|show me)\s+(.+)$/i.exec(cleaned);
   if (!match) return null;
-  const object = match[2].split(/[,;.!?]|\s+(?:for (?:the|my|our) |under |below |within |up to |that arrives |without |with no )/i)[0].trim();
+  const object = match[2].split(/[,;.!?]|\s+(?:for (?:the|my|our) |under |below |within |up to |that arrives |without |with no )|\s+for\s+(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/i)[0].trim();
   const restaurant = /^(?:.*?\s+)?from\s+(.+)$/i.exec(object);
   const amount = object.match(new RegExp("^" + numberPattern + "\\s+", "i"));
   const food = object.slice(amount?.[0].length ?? 0).replace(/^(?:a|an|some|the)\s+/i, "");
   const generic = /^(?:something|anything|food|a meal|lunch|dinner|breakfast)\b/i.test(food);
   return {
-    order: /^(order|get me|buy)$/i.test(match[1]), quantity: amount ? count(amount[1].toLowerCase()) : 1,
+    order: /^(order|get me|buy)$/i.test(match[1]), quantity: amount ? count(amount[1].toLowerCase()) : servingsHint(text) ?? 1,
     restaurant: restaurant?.[1].trim(), query: restaurant?.[1].trim() ?? (generic ? undefined : food),
     dish: generic ? "" : restaurant ? food.split(/\s+from\s+/i)[0].replace(/^from\s+.+$/i, "") : food,
   };
@@ -96,4 +97,30 @@ export function hasExplicitFoodIntent(text: string, food: ReturnType<typeof requ
     .replace(/\b(?:from|something|anything|spicy|vegetarian|veg|nonveg|eggetarian|jain|that|i am|i'm|and|please)\b/g, " ")
     .replace(new RegExp("^\\s*" + numberPattern + "\\b"), " ");
   return !rest.replace(/[\s,.!?]/g, "");
+}
+
+/**
+ * Servings stated as "for two", "for 3 people" or "for four of us" (P09-R4). Kept with the shown
+ * choices so that picking one adds that many. One serving, durations and amounts are not hints.
+ */
+export function servingsHint(text: string): number | undefined {
+  const match = /\bfor\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)(?:\s+(?:people|persons|pax|of us))?\b(?!\s*(?:minutes?|mins?|rupees?|rs\b|inr\b))/i.exec(text);
+  if (!match) return undefined;
+  const value = count(match[1].toLowerCase());
+  return value >= 2 && value <= 50 ? value : undefined;
+}
+
+const dishVocabulary = new Set(dishTable.flatMap((row) => row.base.split(/[^a-z]+/).filter(Boolean)));
+const inVocabulary = (term: string) => dishVocabulary.has(term) || (term.endsWith("s") && dishVocabulary.has(term.slice(0, -1)));
+
+/**
+ * True when the query names a dish (words from the dish table) but no shown dish is named that
+ * way, so the results matched only a restaurant name or cuisine and must not be presented as the
+ * requested dish (P09-R5). Cuisine and category searches ("chinese", "dessert") are not dish names.
+ */
+export function unmatchedDishQuery(query: string | undefined, shown: string[]): boolean {
+  if (!query) return false;
+  const dishTerms = normalizedName(query).split(" ").filter(inVocabulary);
+  if (!dishTerms.length) return false;
+  return !shown.some((name) => namedMatch(name, dishTerms.join(" ")));
 }

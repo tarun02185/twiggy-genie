@@ -114,3 +114,26 @@ export function applyHardFilters(proposed: Filters, hard: Filters): Filters {
     max_spice: hard.max_spice === undefined ? proposed.max_spice : Math.min(hard.max_spice, proposed.max_spice ?? 5),
   };
 }
+
+const limitKeys = ["max_eta", "max_total", "max_price", "min_spice", "max_spice"] as const;
+
+/**
+ * Reconciles the model's proposed numeric limits with the ones parsed from the customer's own
+ * words, which always win. "Under 350" is parsed as at most ₹349; a model that reads the same
+ * words as 350 (as a total or a per-dish price) agrees, so its copy is dropped. A genuine
+ * disagreement is returned so the caller asks instead of guessing.
+ */
+export function reconcileLimits(parsed: Filters, proposed: Filters): { proposal: Filters } | { conflict: (typeof limitKeys)[number] } {
+  const proposal: Filters = { ...proposed };
+  const prices = [parsed.max_total, parsed.max_price].filter((value): value is number => value !== undefined);
+  for (const key of limitKeys) {
+    const mine = parsed[key];
+    const theirs = proposal[key];
+    if (theirs === undefined) continue;
+    const price = key === "max_total" || key === "max_price";
+    // Same phrase, strict-versus-inclusive rounding: keep only the parsed limit.
+    if (price && prices.some((value) => Math.abs(value - theirs) <= 1)) { delete proposal[key]; continue; }
+    if (mine !== undefined && mine !== theirs) return { conflict: key };
+  }
+  return { proposal };
+}
