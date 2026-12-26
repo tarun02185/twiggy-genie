@@ -7,7 +7,7 @@ import { orderTools } from "../../src/contracts/orders";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
-import { cartLine } from "./cart";
+import { cartLine, cartPanel, openCart } from "./cart";
 import { openGenie } from "./welcome";
 
 const shopId = "R987";
@@ -208,6 +208,92 @@ test.describe("checkout over Browser and independent MCP", () => {
     } finally {
       await pool.end();
     }
+  });
+
+  async function searchOffer(page: Page, origin: string) {
+    await register(page, origin);
+    await openGenie(page);
+    const input = page.getByLabel("Message Genie");
+    await input.fill("Show review dosa");
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    const add = page.getByRole("article").filter({ hasText: shop }).last().getByRole("button", { name: "Add to cart" });
+    await expect(add).toBeEnabled();
+    return { input, add };
+  }
+
+  test("card add then chat checkout retires old totals and locks competing actions during approval", async ({ page, baseURL }) => {
+    const { input, add } = await searchOffer(page, baseURL!);
+    await add.click();
+    await expect(cartPanel(page).getByText("Added Review Dosa. Total ₹100.")).toBeVisible();
+    await expect(cartLine(page, "1 × Review Dosa").getByText("1", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Review order", exact: true })).toBeEnabled();
+    await input.fill("Review my order");
+    await input.press("Enter");
+    const waiting = Promise.withResolvers<void>();
+    await page.route("**/api/reviews/*/decision", async route => {
+      await waiting.promise;
+      await route.continue();
+    });
+    const decision = page.waitForRequest("**/api/reviews/*/decision");
+    await page.getByRole("button", { name: "Approve ₹100" }).click();
+    await decision;
+    try {
+      expect.soft(await page.getByRole("button", { name: "Increase Review Dosa quantity" }).isDisabled()).toBe(true);
+      expect.soft(await page.getByRole("button", { name: "Edit cart" }).isDisabled()).toBe(true);
+      await input.fill("yes");
+      expect.soft(await page.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+    } finally { waiting.resolve(); }
+    await expect(page.getByRole("link", { name: "Track order" })).toHaveCount(1);
+    await expect(cartPanel(page).getByText("Your cart is empty.")).toBeVisible();
+    await expect(cartPanel(page).getByText(/^Added /)).toHaveCount(0, { timeout: 1500 });
+  });
+
+  test("mobile cart recovers a lost edit, rejects a late read and retires a competing review", async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const { add } = await searchOffer(page, baseURL!);
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holdRead = true, failRead = false;
+    await page.route("**/api/cart/action", async route => {
+      const action = route.request().postDataJSON().action;
+      if (action === "view" && holdRead) {
+        holdRead = false;
+        const response = await route.fetch();
+        held.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } else if (action === "add") {
+        expect((await route.fetch()).ok()).toBe(true);
+        failRead = true;
+        await route.abort();
+      } else if (action === "view" && failRead) {
+        failRead = false;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await held.promise;
+    await add.click();
+    const panel = await openCart(page);
+    const refresh = panel.getByRole("button", { name: "Refresh cart" });
+    await expect(refresh).toBeVisible();
+    release.resolve();
+    await expect(panel.getByText(/may be out of date/)).toBeVisible({ timeout: 2000 });
+    await refresh.click();
+    await expect(cartLine(page, "1 × Review Dosa")).toBeVisible();
+    await panel.getByRole("button", { name: "Review order" }).click();
+    await expect(page.getByRole("heading", { name: "Review order" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Approve ₹100" })).toBeEnabled();
+    const id = new URL(page.url()).pathname.split("/").at(-1);
+    const edited = await page.request.post("/api/cart/action", { headers: { Origin: baseURL! }, data: {
+      client_id: randomUUID(), conversation_id: id, action: "set", args: { dish_id: dishId, quantity: 2, expected_version: 1 },
+    } });
+    expect(edited.ok()).toBe(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("button", { name: /Cart, 2 items/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve ₹100" })).toHaveCount(0);
   });
 
   test("personal checkout waits for the owner to approve in the browser", async ({ page, browser, baseURL }) => {

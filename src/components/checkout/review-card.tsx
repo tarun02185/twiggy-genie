@@ -21,8 +21,10 @@ const allergenNames: Record<Allergen, string> = { peanut: "peanuts", tree_nut: "
  * amount-labelled decision together. Inline in Genie (with Edit cart) and on /review/:id for
  * personal MCP requests. The countdown is advisory; the server decides each stage.
  */
-export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false, onFocused, onFresh }: {
+export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false, onFocused, onFresh, disabled, onDeciding }: {
   id: string; onClose?: () => void; onPlaced?: (id: string) => void;
+  disabled?: boolean;
+  onDeciding?: (busy: boolean) => void;
   onStage?: (stage: { id: string; stage: number } | null) => void;
   /** Move focus to the review heading once it loads (the review was opened by an action). */
   focusOnOpen?: boolean;
@@ -51,10 +53,10 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
   const placedCallback = useRef(onPlaced);
   useEffect(() => { placedCallback.current = onPlaced; }, [onPlaced]);
   useEffect(() => {
-    onStage?.(review?.source === "genie" && review.status === "open" && review.approved < review.required
+    onStage?.(!notice && review?.source === "genie" && review.status === "open" && review.approved < review.required
       && Date.parse(review.expires_at) > Date.now() ? { id, stage: review.approved + 1 } : null);
     return () => onStage?.(null);
-  }, [id, review, onStage]);
+  }, [id, review, notice, onStage]);
   const base = `/api/reviews/${id}`;
 
   const refresh = useCallback(async () => {
@@ -63,7 +65,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
       if (!response.ok) throw new Error();
       const current = await response.json() as Review;
       setReview(current);
-      if (current.status !== "open") setNotice("");
+      setNotice("");
       if (current.order_id) placedCallback.current?.(current.order_id);
     } catch {
       setNotice("This review is unavailable. Check that you are signed in to the requesting account.");
@@ -72,13 +74,26 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
 
   useEffect(() => {
     const first = window.setTimeout(() => void refresh(), 0);
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+    return () => window.clearTimeout(first);
   }, [refresh]);
 
+  useEffect(() => {
+    if (review?.status !== "open") return;
+    const timer = window.setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= Date.parse(review.expires_at)) {
+        window.clearInterval(timer);
+        onStage?.(null);
+      }
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [review, onStage]);
+
   async function decide(decision: "approve" | "deny") {
-    if (!review || lock.current) return;
+    if (!review || lock.current || disabled || notice) return;
     lock.current = true;
+    onDeciding?.(true);
     setBusy(true);
     setNotice("");
     try {
@@ -99,6 +114,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
       await refresh();
     } finally {
       lock.current = false;
+      onDeciding?.(false);
       setBusy(false);
     }
   }
@@ -108,6 +124,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
     return (
       <section aria-label="Order review" className="rounded-2xl border border-border bg-card p-5">
         <p className="text-base" role="status">{notice || "Loading order review…"}</p>
+        {notice && <Button variant="outline" onClick={refresh}>Check again</Button>}
         {!notice && <div aria-hidden="true" className="mt-4 space-y-3"><div className="h-8 w-48 animate-pulse rounded-lg bg-stone" /><div className="h-20 animate-pulse rounded-xl bg-stone" /><div className="h-12 animate-pulse rounded-xl bg-stone" /></div>}
       </section>
     );
@@ -115,7 +132,7 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
   const { snapshot, approved, required } = review;
   const seconds = Math.max(0, Math.ceil((Date.parse(review.expires_at) - now) / 1_000));
   const expired = review.status === "expired" || (review.status === "open" && seconds === 0);
-  const active = review.status === "open" && !expired && approved < required;
+  const active = !notice && review.status === "open" && !expired && approved < required;
   const total = rupees.format(snapshot.cart.total);
   const countdown = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
   const diet = mergeRestrictions({ diet: snapshot.restrictions.diet }, { diet: snapshot.hard.diet }).diet ?? snapshot.restrictions.diet;
@@ -183,15 +200,15 @@ export function ReviewCard({ id, onClose, onPlaced, onStage, focusOnOpen = false
       </div>
       <div className="mt-4 space-y-3">
         {active && (
-          <Button key={approved} className="w-full text-lg" size="lg" disabled={busy}
+          <Button key={approved} className="w-full text-lg" size="lg" disabled={busy || disabled}
             onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
             onClick={(event) => { if (event.detail < 2) void decide("approve"); }}>
             {approved > 0 ? "Confirm again" : "Approve"} {total}
           </Button>
         )}
         <div className="flex flex-wrap gap-3">
-          {active && <Button className="min-w-32 flex-1" size="lg" variant="outline" disabled={busy} onClick={() => void decide("deny")}>Decline</Button>}
-          {onClose && review.status !== "consumed" && <Button className="min-w-32 flex-1" size="lg" variant="outline" onClick={onClose}>Edit cart</Button>}
+          {active && <Button className="min-w-32 flex-1" size="lg" variant="outline" disabled={busy || disabled} onClick={() => void decide("deny")}>Decline</Button>}
+          {onClose && review.status !== "consumed" && <Button className="min-w-32 flex-1" size="lg" variant="outline" disabled={busy || disabled} onClick={onClose}>Edit cart</Button>}
           {uncertain && <Button className="min-w-32 flex-1" size="lg" variant={notice ? "default" : "outline"} onClick={refresh}><RefreshCw aria-hidden="true" />Check again</Button>}
           {uncertain && review.source === "genie" && <Link href="/orders" className="inline-flex min-h-12 min-w-32 flex-1 items-center justify-center rounded-xl border border-input px-5 font-semibold hover:bg-stone">Orders</Link>}
           {(review.status === "stale" || expired) && onFresh && <Button className="min-w-32 flex-1" size="lg" onClick={onFresh}>Review again</Button>}

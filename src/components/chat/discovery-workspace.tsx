@@ -98,6 +98,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const [notice, setNotice] = useState("");
   const [cartNotice, setCartNotice] = useState("");
   const [cartBusy, setCartBusy] = useState(false);
+  const [deciding, setDeciding] = useState(false);
+  const cartRead = useRef<AbortController | null>(null);
   const [staleCart, setStaleCart] = useState(true);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [replacement, setReplacement] = useState<{ dish: { dish_id: string; name: string }; restaurant: string; version: number } | null>(null);
@@ -157,28 +159,50 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     setDetail(loaded);
   }, []);
 
-  useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => () => {
+    active.current?.abort();
+    cartRead.current?.abort();
+  }, []);
+  const cartVersion = useRef(liveCart?.version);
   const acceptCart = useCallback((cart: Cart) => {
-    setLiveCart((previous) => !previous || cart.version >= previous.version ? cart : previous);
+    if (cartVersion.current !== undefined && cart.version < cartVersion.current) return;
+    if (cart.version !== cartVersion.current) setCartNotice("");
+    cartVersion.current = cart.version;
+    setLiveCart(cart);
     setStaleCart(false);
     if (cart.items.length) setCartPanel(true);
   }, []);
-  const refreshCart = useCallback(async (conversationId: string | null = roomId) => {
+  const refreshCart = useCallback(async (conversationId: string | null = roomId, reconcile = false) => {
+    cartRead.current?.abort();
+    const read = new AbortController();
+    cartRead.current = read;
     try {
       const response = await sessionFetch("/api/cart/action", {
+        signal: read.signal,
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation_id: conversationId ?? undefined, client_id: crypto.randomUUID(), action: "view", args: {} }),
       });
       if (!response.ok) throw new Error();
       const result = await response.json() as { data: Cart };
+      if (read.signal.aborted) return;
+      // A change in another tab can retire a review, choice or replacement.
+      if (reconcile && conversationId && result.data.version !== detailRef.current?.state.cartVersion) {
+        const loaded = await readDetail(conversationId);
+        if (read.signal.aborted) return;
+        if (!loaded || loaded.state.cartVersion !== result.data.version) throw new Error();
+        applyDetail(loaded);
+        setReviewId(loaded.state.reviewId);
+        rememberOrder(loaded.state.lastOrderId);
+      }
       acceptCart(result.data);
     } catch {
-      setStaleCart(true);
+      if (!read.signal.aborted) setStaleCart(true);
     }
-  }, [acceptCart, roomId]);
+  }, [acceptCart, applyDetail, rememberOrder, roomId]);
   useEffect(() => {
-    const refresh = () => { if (!cartLock.current) void refreshCart(); };
-    const initialRefresh = window.setTimeout(refresh, 0);
+    const refresh = () => { if (!cartLock.current && !active.current) void refreshCart(roomId, true); };
+    // An automatic welcome already reads the basket and reconciles on completion.
+    const initialRefresh = welcome && !initial?.turns.length ? undefined : window.setTimeout(refresh, 0);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     return () => {
@@ -186,7 +210,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [refreshCart]);
+  }, [initial, refreshCart, roomId, welcome]);
   useEffect(() => {
     if (!running || !roomId || busy) return;
     const timer = window.setTimeout(() => {
@@ -260,8 +284,10 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       return;
     }
     const text = override ? override.text : draft.trim();
-    if (!text || busy || running || cartLock.current || text.length > 2_000 || active.current) return;
+    if (!text || busy || running || deciding || cartLock.current || text.length > 2_000 || active.current) return;
 
+    cartRead.current?.abort();
+    setCartNotice("");
     const abort = new AbortController();
     active.current = abort;
     setNotice("");
@@ -292,7 +318,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       let decision: { review_id: string; stage_nonce: string } | undefined;
       const spoken = override ? override.voice ?? null : voiceDraft;
       // A voice draft never carries a typed approval: only the review's buttons approve it.
-      if (!override && !spoken && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
+      if (!override && !spoken && !staleCart && !detail?.state.pending && stage && stage.id === reviewId && /^(?:yes|no|approve|decline|confirm)[.!]?$/i.test(text)) {
         const challenge = await sessionFetch(`/api/reviews/${stage.id}/challenge`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
           body: JSON.stringify({ stage: stage.stage }),
@@ -358,23 +384,19 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       try {
         if (id) {
           const loaded = await readDetail(id);
-          if (loaded) {
-            applyDetail(loaded);
-            setReviewId(loaded.state.reviewId);
-            if (loaded.receipt_ids) setReceiptIds(loaded.receipt_ids);
-            else rememberOrder(loaded.state.lastOrderId);
-            const cart = loaded.turns.findLast((turn) => turn.result?.cart)?.result?.cart;
-            if (cart) {
-              setLiveCart((previous) => !previous || previous.version <= cart.version ? cart : previous);
-              if (cart.items.length) setCartPanel(true);
-            }
-            if (!done || loaded.turns.at(-1)?.result?.error || !cart || cart.version !== loaded.state.cartVersion
-              || JSON.stringify(detail?.state.hard) !== JSON.stringify(loaded.state.hard)) {
-              await refreshCart(id);
-            }
-            setPending(null);
+          if (!loaded) throw new Error();
+          applyDetail(loaded);
+          setReviewId(loaded.state.reviewId);
+          if (loaded.receipt_ids) setReceiptIds(loaded.receipt_ids);
+          else rememberOrder(loaded.state.lastOrderId);
+          const latest = loaded.turns.at(-1)?.result;
+          if (!done || latest?.error || cartVersion.current !== loaded.state.cartVersion
+            || (detail && JSON.stringify(detail.state.hard) !== JSON.stringify(loaded.state.hard))
+            || (staleCart && !latest?.cart)) {
+            await refreshCart(id);
           }
-        }
+          setPending(null);
+        } else await refreshCart(null);
         if (done) {
           retry.current = null;
           void sessionFetch("/api/conversations", { cache: "no-store" }).then(async (response) => {
@@ -387,6 +409,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         if (!accepted) setPending(null);
       } catch {
         setNotice("Could not reload the conversation. Refresh this page to try again.");
+        setPending(null);
+        await refreshCart(id, true);
       } finally {
         active.current = null;
         setBusy(false);
@@ -397,8 +421,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   type Action = Exclude<BrowserCartAction, { action: "view" }>;
   type Command = { [Key in Action["action"]]: Pick<Extract<Action, { action: Key }>, "action" | "args"> }[Action["action"]];
   async function changeCart(command: Command, label?: { name: string; restaurant: string }) {
-    if (cartLock.current || busy || running || staleCart) return;
+    if (cartLock.current || busy || running || deciding || staleCart) return;
     cartLock.current = true;
+    cartRead.current?.abort();
     setCartBusy(true);
     setCartNotice("");
     try {
@@ -418,9 +443,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         if (result.error?.code === "RESTAURANT_SWITCH" && label && command.action === "add" && !command.args.replace_cart) {
           setReplacement({ dish: { dish_id: command.args.dish_id, name: label.name }, restaurant: label.restaurant, version: command.args.expected_version });
         } else {
-          setCartNotice((result.error?.message ?? "Could not update your cart.") + " Your cart is unchanged.");
+          setCartNotice(result.error?.message ?? "Could not verify your cart update.");
         }
-        if (response.status === 409 || response.status >= 500) await refreshCart();
+        if (response.status === 409 || response.status >= 500) await refreshCart(conversationId, true);
         return;
       }
       if ("review_id" in result.data) {
@@ -442,8 +467,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         if (loaded) { applyDetail(loaded); setReviewId(loaded.state.reviewId); }
       }
     } catch {
-      setCartNotice("The connection dropped. Checking your cart.");
-      await refreshCart();
+      setCartNotice("The connection dropped. Check your cart before trying again.");
+      await refreshCart(roomId, true);
     } finally {
       setCartBusy(false);
       cartLock.current = false;
@@ -521,7 +546,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     }
   }
 
-  const cartDisabled = staleCart || busy || running || cartBusy;
+  const cartDisabled = staleCart || busy || running || cartBusy || deciding;
   const offerActions: OfferActions = {
     add, swap: (offer) => swapTo(offer.best.dish_id),
     menu: (offer) => void send(undefined, { text: `View menu at ${offer.restaurant.name}`, selection: { kind: "menu", ref: offer.best.dish_id } }),
@@ -604,7 +629,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const cartProps = {
     cart: liveCart, disabled: cartDisabled, stale: staleCart, edit, notice: cartNotice, replacing: replacing?.dishId ?? null, reviewDisabled,
     onReview: () => { if (liveCart) void changeCart({ action: "preview", args: { expected_version: liveCart.version } }); },
-    onRefresh: () => void refreshCart(),
+    onRefresh: () => void refreshCart(roomId, true),
   };
 
   const count = liveCart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
@@ -656,20 +681,21 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
             {voiceDraft && !busy && <Button type="button" variant="ghost" className="px-2 text-muted-foreground" onClick={() => {
                 setDraft(""); setVoiceDraft(null); setNotice(""); composer.current?.focus();
               }}><X aria-hidden="true" />Clear<span className="sr-only"> voice draft</span></Button>}
-            {voice && <VoiceInput disabled={busy || running} ensureRoom={ensureRoom} onNotice={setNotice}
+            {voice && <VoiceInput disabled={busy || running || deciding || cartBusy} ensureRoom={ensureRoom} onNotice={setNotice}
               onStart={() => { stopPlayback(); displayedStage.current = null; }} onDraft={acceptVoiceDraft} />}
             {voice && <span aria-hidden="true" className="mx-0.5 h-7 w-px bg-border" />}
             {busy && !welcoming
               ? <Button className="size-11 rounded-full" size="icon" variant="outline" type="button" aria-label="Stop" onClick={() => active.current?.abort()}><Square aria-hidden="true" className="size-4 fill-current" /></Button>
               : voiceDraft
-                ? <Button className="rounded-full px-4" type="submit" disabled={!draft.trim() || running || Boolean(queued)}>Send<ArrowUp aria-hidden="true" /></Button>
-                : <Button className="size-11 rounded-full" size="icon" variant="tomato" type="submit" aria-label="Send" disabled={!draft.trim() || running || Boolean(queued)}><ArrowUp aria-hidden="true" className="size-6" /></Button>}
+                ? <Button className="rounded-full px-4" type="submit" disabled={!draft.trim() || running || cartBusy || deciding || Boolean(queued)}>Send<ArrowUp aria-hidden="true" /></Button>
+                : <Button className="size-11 rounded-full" size="icon" variant="tomato" type="submit" aria-label="Send" disabled={!draft.trim() || running || cartBusy || deciding || Boolean(queued)}><ArrowUp aria-hidden="true" className="size-6" /></Button>}
           </div>
         </div>
       </form>
       <div className={cn("mx-auto max-w-[880px] px-1", opening ? "mt-2 space-y-1 text-center" : "mt-1.5 text-[11px] leading-4")}>
         <p role="status" className={cn("text-sm font-medium text-tomato-ink", opening ? "min-h-5" : "empty:mb-0 mb-1")}>
-          {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" : "")}
+          {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" :
+            !cartSheet && !menuFor && !(panelShown && isLarge) ? cartNotice : "")}
         </p>
         <p id="discovery-privacy" className={cn("text-muted-foreground", opening ? "text-[11px] leading-4 sm:text-xs" : "inline")}>Chat text may be sent to Google Gemini, or Groq as a backup, to understand your request. Recognized personal details are removed first.</p>
         {voice && !opening && " "}{voice && <p id="voice-privacy" className={cn("text-muted-foreground", opening ? "text-[11px] leading-4 sm:text-xs" : "inline")}>Voice recordings are sent to Sarvam to turn them into text. You can edit the text before sending; a voice message never approves an order.</p>}
@@ -683,9 +709,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       swapping={Boolean(replacing) && turn.id === latestListTurn && turn.result?.list?.replacing?.dish_id === replacing?.dishId} />
   );
   const review: ReactNode = reviewId && <ReviewCard key={reviewId + ":" + detail?.revision} id={reviewId} onStage={rememberStage} onClose={() => setReviewId(null)}
-    focusOnOpen={focusReview} onFocused={() => setFocusReview(false)}
+    disabled={cartDisabled} onDeciding={setDeciding} focusOnOpen={focusReview} onFocused={() => setFocusReview(false)}
     onFresh={liveCart && !reviewDisabled ? () => void changeCart({ action: "preview", args: { expected_version: liveCart.version } }) : undefined}
-    onPlaced={(id) => { rememberOrder(id); void refreshCart(); }} />;
+    onPlaced={(id) => { rememberOrder(id); setCartNotice(""); setStaleCart(true); void refreshCart(); }} />;
   const receipts = receiptIds.map(id => <LiveReceipt key={id} id={id} placed={placedOrder} live={liveTracking} />);
   const replaceBanner = replacing && (
     <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-tomato-ink/40 bg-blush p-4 text-base">

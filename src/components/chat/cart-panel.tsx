@@ -118,7 +118,7 @@ export function CartPanel({ cart, disabled, stale, edit, notice, replacing, onRe
       <Button className="mt-6 w-full" size="lg" disabled={reviewDisabled} onClick={onReview}>Review order<ArrowRight aria-hidden="true" /></Button>
       <p className="mt-3 text-center text-sm text-muted-foreground">Simulated order · No payment</p>
       {stale && <Button variant="outline" className="mt-3" onClick={onRefresh}><RefreshCw aria-hidden="true" />Refresh cart</Button>}
-      <p role="status" className="mt-2 text-sm text-muted-foreground">{notice || (stale ? "Cart figures may be out of date." : "")}</p>
+      <p role="status" className="mt-2 text-sm text-muted-foreground">{stale ? "Cart figures may be out of date." : notice}</p>
     </aside>
   );
 }
