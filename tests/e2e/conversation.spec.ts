@@ -4,6 +4,7 @@ import { eq, inArray } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine, cartPanel, openCart } from "./cart";
 import { openGenie } from "./welcome";
 
 // Reserved fixture IDs: one Chennai restaurant with fourteen vegetarian dishes
@@ -62,7 +63,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     };
     await send("Order two carousel curry");
     await expect(page.getByText(/^Which option should I add/)).toBeVisible();
-    await expect(page.getByText("Your cart is empty.")).toBeVisible();
+    await expect((await openCart(page)).getByText("Your cart is empty.")).toBeVisible();
     const cards = page.getByRole("list", { name: "Matching dishes" }).last();
     const second = cards.getByRole("article").nth(1);
     const name = (await second.getAttribute("aria-label"))!.replace(/^Option 2: /, "");
@@ -71,9 +72,9 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     await expect(review.getByText(`2 × ${name}`)).toBeVisible();
     await send("Set my budget to 150");
     await expect(review).toHaveCount(0);
-    await expect(page.getByText(/^Budget ₹150 · set in this chat .* over$/)).toBeVisible();
+    await expect(cartPanel(page).getByText(/^₹\d+ over ₹150$/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Review order", exact: true })).toBeDisabled();
-    await expect(page.getByText(`2 × ${name}`, { exact: true })).toBeVisible();
+    await expect(cartLine(page, `2 × ${name}`)).toBeVisible();
   });
 
   test("numbers, pages, swaps and recovers without losing the cart", async ({ page, baseURL }) => {
@@ -86,7 +87,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
       expect(await (await response).text()).toContain("event: done");
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     }
-    const cart = page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) });
+    const cart = cartPanel(page);
 
     await send("Show me carousel curry");
     // The search list (after any welcome list), pinned by position so later lists never replace it.
@@ -104,7 +105,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     const twelfth = (await page.getByRole("article", { name: /^Option 12: / }).getAttribute("aria-label"))!.replace(/^Option 12: /, "");
 
     await send("add the 12th one");
-    await expect(cart.getByText(`1 × ${twelfth}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${twelfth}`)).toBeVisible();
 
     // Swap enters an explicit replacement mode; only the replacement carousel swaps.
     await cart.getByRole("button", { name: "Swap", exact: true }).click();
@@ -114,7 +115,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     await expect(first.getByRole("button", { name: "Add to cart" }).first()).toBeVisible();
     const target = (await replacements.getByRole("article").first().getAttribute("aria-label"))!.replace(/^Option 1: /, "");
     await replacements.getByRole("button", { name: "Swap to this" }).first().click();
-    await expect(cart.getByText(`1 × ${target}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${target}`)).toBeVisible();
     await expect(page.getByText(`Replacing 1 ×`, { exact: false })).toHaveCount(0);
 
     // Full menu drawer shows counts and why an item is unavailable.
@@ -128,10 +129,10 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     await send("Keep it under 150");
     await send("make it two");
     await expect(page.getByRole("button", { name: /^Raise budget to ₹\d+ and continue$/ })).toBeVisible();
-    await expect(cart.getByText(`1 × ${target}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${target}`)).toBeVisible();
     await page.getByRole("button", { name: /^Raise budget to ₹\d+ and continue$/ }).click();
-    await expect(cart.getByText(`2 × ${target}`)).toBeVisible();
-    await expect(cart.getByText(/set in this chat/)).toBeVisible();
+    await expect(cartLine(page, `2 × ${target}`)).toBeVisible();
+    await expect(page.getByRole("list", { name: "Active restrictions and preferences" }).getByRole("listitem").filter({ hasText: /^Up to ₹\d+ · raised in chat$/ })).toBeVisible();
 
     // Selecting conversation text never pulls in the composer or the cart.
     const reply = page.getByText(/^Done — |^Your budget for this order is now/).last();
@@ -147,8 +148,10 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     // A drag that ends on a dish card keeps its selection and still excludes the cart and composer.
     const card = (await page.getByRole("article").first().boundingBox())!;
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
-    await page.getByRole("article").first().scrollIntoViewIfNeeded();
-    const start = (await page.getByText(/^Here are |^Okay|^Done — /).first().boundingBox())!;
+    // Bring the first reply to the top of the thread so the drag starts on screen and ends on its card below.
+    const firstReply = page.getByText(/^Here are |^Okay|^Done — /).first();
+    await firstReply.evaluate((node) => node.scrollIntoView({ block: "start" }));
+    const start = (await firstReply.boundingBox())!;
     await page.mouse.move(start.x + 2, start.y + start.height / 2);
     await page.mouse.down();
     const end = (await page.getByRole("article").first().boundingBox()) ?? card;
@@ -241,7 +244,7 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
       excludes(both);
     }
 
-    await expect(page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) })).toBeVisible();
+    await openCart(page);
     await check("desktop");
     // After the full menu drawer opens and closes, selection still works.
     await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("button", { name: "View menu" }).first().click();

@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orderItems, orders, previews, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine } from "./cart";
 import { openGenie } from "./welcome";
 
 // P07.8 browser journeys for live tracking (approved bonus G3). Order timing is set by
@@ -163,7 +164,7 @@ test.describe("P07.8 live order tracking", () => {
     expect(await (await searched).text()).toContain("event: done");
     await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
     await page.getByRole("list", { name: "Menu dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
-    await expect(page.getByText(`1 × ${dish}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${dish}`)).toBeVisible();
     await page.getByRole("button", { name: "Review order", exact: true }).click();
     await page.getByRole("region", { name: "Order review" }).getByRole("button", { name: "Approve ₹100", exact: true }).click();
     const receipt = page.getByRole("region", { name: "Order receipt" });

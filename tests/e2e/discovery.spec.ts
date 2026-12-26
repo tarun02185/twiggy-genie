@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, restaurants } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine, openCart } from "./cart";
 import { openGenie } from "./welcome";
 
 const live = process.env.TWIGGY_LIVE_BROWSER === "1";
@@ -65,7 +66,7 @@ test("discovery streams real MCP results and reloads only the owner's conversati
     expect(events).not.toContain("tg_genie_");
     expect(events).not.toContain(publicTestAddress);
     await expect(page.getByRole("list", { name: "Matching dishes" }).last()).toBeVisible();
-    await expect(page.getByText("Your cart is empty.")).toBeVisible();
+    await expect((await openCart(page)).getByText("Your cart is empty.")).toBeVisible();
     const path = new URL(page.url()).pathname;
     expect(path).toMatch(/\/genie\/[0-9a-f-]+$/);
 
@@ -80,11 +81,11 @@ test("discovery streams real MCP results and reloads only the owner's conversati
       await expect(page.getByText(/^Browser Test Dosa House has one dish, and it fits/)).toBeVisible();
       await expect(menu.getByText("1", { exact: true })).toBeVisible();
       await menu.getByRole("button", { name: "Add to cart" }).click();
-      await expect(page.getByText("1 × Vegetable Dosa")).toBeVisible();
+      await expect(cartLine(page, "1 × Vegetable Dosa")).toBeVisible();
       await page.getByRole("button", { name: "Increase Vegetable Dosa quantity" }).click();
-      await expect(page.getByText("2 × Vegetable Dosa")).toBeVisible();
+      await expect(cartLine(page, "2 × Vegetable Dosa")).toBeVisible();
       await page.reload();
-      await expect(page.getByText("2 × Vegetable Dosa")).toBeVisible();
+      await expect(cartLine(page, "2 × Vegetable Dosa")).toBeVisible();
       await page.getByRole("button", { name: "Remove", exact: true }).click();
       await expect(page.getByText("Your cart is empty.")).toBeVisible();
     }

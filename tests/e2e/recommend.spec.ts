@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orderItems, orders, previews, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine, openCart } from "./cart";
 
 // P07.6 browser checks: welcome cards, reasons, reorder badge, saved batches and
 // "back to the previous options", on mobile and desktop widths. Runs only when the fixture server has the
@@ -75,7 +76,6 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
         expect(await (await response).text()).toContain("event: done");
         await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
       }
-      const cart = page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) });
 
       // An empty chat opens with up to three welcome cards and no typed message.
       const welcomeReply = page.waitForResponse((r) => r.url().endsWith("/api/chat") && r.request().method() === "POST");
@@ -101,7 +101,9 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
       // "the second one" refers to the welcome card numbered 2.
       const second = labels[1]!.replace(/^Option 2: /, "");
       await send("add the second one");
-      await expect(cart.getByText(`1 × ${second}`)).toBeVisible();
+      await openCart(page);
+      await expect(cartLine(page, `1 × ${second}`)).toBeVisible();
+      if (viewport.width < 1024) await page.keyboard.press("Escape");
 
       // Saved batch: 10 shown, more reveals 11-20 without a new search, back restores 1-10.
       await send("Show me lunch ideas");
@@ -132,7 +134,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
       const fresh = page.getByRole("region").last();
       await expect(fresh.getByRole("article").first()).toHaveAttribute("aria-label", /^Option 1: /);
       const etas = await fresh.getByRole("article").evaluateAll((cards) =>
-        cards.map((card) => Number([...card.querySelectorAll("span")].map((node) => /^(\d+) min estimated$/.exec(node.textContent ?? "")?.[1]).find(Boolean) ?? "999")));
+        cards.map((card) => Number([...card.querySelectorAll("span")].map((node) => /^(\d+) min · /.exec(node.textContent ?? "")?.[1]).find(Boolean) ?? "999")));
       expect(etas.length).toBeGreaterThan(0);
       expect(etas.every((eta) => eta <= 30)).toBe(true);
 

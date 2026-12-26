@@ -84,12 +84,12 @@ export function ListenButton({ conversationId, turnId }: { conversationId: strin
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-      <Button type="button" variant="ghost" className="h-9 px-2" disabled={!ready} onClick={() => void listen()}
+      <Button type="button" variant="outline" className="h-11 rounded-xl px-3" disabled={!ready} onClick={() => void listen()}
         aria-label={phase === "idle" ? "Listen to this reply" : "Stop reading this reply"}>
         {phase === "idle" ? <Volume2 aria-hidden="true" /> : <Square aria-hidden="true" />}
         {phase === "loading" ? "Loading…" : phase === "playing" ? "Stop" : "Listen"}
       </Button>
-      {caption && <span data-testid="speech-caption">{caption}</span>}
+      {caption && <span data-testid="speech-caption" className="select-text">{caption}</span>}
       {notice && <span role="status">{notice}</span>}
     </div>
   );

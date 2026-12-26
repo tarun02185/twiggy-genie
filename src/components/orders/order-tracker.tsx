@@ -1,15 +1,18 @@
 "use client";
 
 import { sessionFetch } from "../../lib/session-fetch";
-import Link from "next/link";
+import { Check, Clock, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Order } from "../../contracts/checkout";
 import { deliverySteps, type OrderAction } from "../../contracts/orders";
 import { advances, isTerminal, readOrderStream, type LiveStatus, type StreamOutcome } from "../../lib/order-stream";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-
-const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+import { cn } from "cn";
+import type { ReactNode } from "react";
+import { displayDish } from "../../lib/dish-art";
+import { rupees } from "../../lib/format";
+import { Illustration } from "../brand/dish-art";
 const clock = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit" });
 type Response = { data?: Order; error?: { code: string; message: string } };
 const CANCEL_WINDOW_MS = 45_000;
@@ -30,7 +33,11 @@ const useMounted = () => useSyncExternalStore(never, () => true, () => false);
  * refresh and bounded visible-page polling. Cancellation always goes through the
  * confirmed server action, which rechecks eligibility under the order lock.
  */
-export function OrderTracker({ initial, live = false, compact = false }: { initial: Order; live?: boolean; compact?: boolean }) {
+export function OrderTracker({ initial, live = false, compact = false, action }: {
+  initial: Order; live?: boolean; compact?: boolean;
+  /** Compact receipts: the single link to the full tracker. */
+  action?: ReactNode;
+}) {
   const [order, setOrder] = useState(initial);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -166,34 +173,24 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
 
   const step = deliverySteps.findIndex((stage) => stage.status === order.status);
   const label = deliverySteps[step]?.label ?? "Cancelled";
-  return (
-    <div className={compact ? "space-y-3" : "mt-4 space-y-4"} data-order-id={order.order_id}>
-      <p className="text-sm text-muted-foreground">Simulated delivery timeline · {order.eta} min quoted ETA</p>
-      <p role="status" className="text-lg font-semibold">{label}</p>
-      <p className="text-xs text-muted-foreground" data-testid="order-verified">
-        {mounted ? `Last verified ${clock.format(verifiedAt)}` : "Verified on load"}{stale ? " · may be out of date" : live && !terminal ? " · live" : ""}
-      </p>
-      {step >= 0 && <ol className="space-y-2 border-l border-border pl-4" aria-label="Accelerated delivery timeline">
-        {deliverySteps.map((stage, index) => (
-          <li key={stage.status} aria-current={index === step ? "step" : undefined}
-            className={index <= step ? "font-semibold text-foreground" : "text-muted-foreground"}>
-            {stage.label} <span className="text-sm font-normal text-muted-foreground">· {stage.seconds}s</span>
-          </li>
-        ))}
-      </ol>}
-      <ul aria-label="Ordered items" className="space-y-2">{order.items.map((line) => (
-        <li className="flex justify-between gap-2" key={line.dish_id}>
-          <span>{line.quantity} × {line.name}</span><span>{rupees.format(line.subtotal)}</span>
+  const verified = <>{mounted ? `Last verified ${clock.format(verifiedAt)}` : "Verified on load"}{stale ? " · may be out of date" : live && !terminal ? " · live" : ""}</>;
+  const items = (
+    <ul aria-label="Ordered items" className="space-y-3">{order.items.map((line) => {
+      const { base, variant } = displayDish(line.name);
+      return (
+        <li className="flex items-start justify-between gap-3" key={line.dish_id}>
+          <span className="min-w-0"><span className="block text-lg font-semibold leading-6">{line.quantity} × {base}</span>
+            {variant && <span className="block text-base text-muted-foreground">{variant}</span>}</span>
+          <span className="text-lg font-semibold tabular-nums">{rupees.format(line.subtotal)}</span>
         </li>
-      ))}</ul>
-      <p className="flex justify-between gap-2 border-t border-border pt-2 font-bold"><span>Total</span><span>{rupees.format(order.total)}</span></p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button className="min-h-11" variant="outline" disabled={busy} onClick={refresh}>Refresh status</Button>
-        {canCancel && <Button className="min-h-11" variant="destructive" disabled={busy} onClick={() => setConfirm(true)}>Cancel order</Button>}
-        {remaining !== null && remaining > 0 && <span className="text-sm text-muted-foreground">Cancellation closes in {remaining}s</span>}
-        {!compact && <Link href="/orders" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline">Order history</Link>}
-      </div>
-      {notice && <p role="status" className="text-sm">{notice}</p>}
+      );
+    })}</ul>
+  );
+  const totalRow = <p className="flex items-baseline justify-between gap-2 border-t border-border pt-3 text-xl font-semibold"><span>Total</span><span className="tabular-nums">{rupees.format(order.total)}</span></p>;
+  const cancelling = (
+    <>
+      {remaining !== null && remaining > 0 && <span className="text-sm text-muted-foreground tabular-nums">Cancellation closes in {remaining}s</span>}
+      {notice && <p role="status" className="w-full text-sm text-danger">{notice}</p>}
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -202,10 +199,99 @@ export function OrderTracker({ initial, live = false, compact = false }: { initi
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep order</AlertDialogCancel>
-            <AlertDialogAction onClick={cancel}>Cancel order</AlertDialogAction>
+            <AlertDialogAction variant="destructive" onClick={cancel}>Cancel order</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </>
+  );
+
+  if (compact) {
+    return (
+      <div className="space-y-4" data-order-id={order.order_id}>
+        <div className="flex items-center justify-between gap-4 border-b border-border pb-4">
+          <h3 className="font-display text-[2.25rem] leading-[1.02] sm:text-[2.6rem]">{order.status === "CANCELLED" ? "Order cancelled" : "Order placed"}</h3>
+          <Illustration name="tiffin" className="w-24 shrink-0 sm:w-32" />
+        </div>
+        {items}
+        {totalRow}
+        <p className="flex items-center gap-2 text-base"><Clock aria-hidden="true" className="size-5" />Est. {order.eta} min <span className="text-muted-foreground">quoted ETA</span></p>
+        <div className={cn("rounded-2xl px-4 py-3", order.status === "CANCELLED" ? "bg-stone" : order.status === "DELIVERED" ? "bg-success-surface" : "bg-blush")}>
+          <p className="text-lg font-semibold text-tomato-ink">
+            {live && !terminal && <span aria-hidden="true">Live <span className="px-0.5">•</span> </span>}<span role="status">{label}</span>
+          </p>
+          <p className="text-sm text-muted-foreground">Simulated delivery timeline · {order.eta} min quoted ETA</p>
+          {step >= 0 && (
+            <ol className="mt-3 flex items-center" aria-label="Accelerated delivery timeline">
+              {deliverySteps.map((stage, index) => (
+                <li key={stage.status} aria-current={index === step ? "step" : undefined} className="flex flex-1 items-center last:flex-none">
+                  <span className={cn("block size-3.5 shrink-0 rounded-full border-2", index <= step ? "border-primary bg-primary" : "border-input bg-card")} />
+                  <span className="sr-only">{stage.label} · {stage.seconds}s{index <= step ? " · reached" : ""}</span>
+                  {index < deliverySteps.length - 1 && <span aria-hidden="true" className={cn("mx-1 h-0.5 flex-1", index < step ? "bg-primary" : "border-t-2 border-dashed border-input")} />}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+        <p className="text-sm text-muted-foreground" data-testid="order-verified">{verified}</p>
+        {action}
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          <Button variant="ghost" disabled={busy} onClick={refresh}>Refresh status</Button>
+          {canCancel && <><span aria-hidden="true" className="h-6 w-px bg-border" /><Button variant="ghost" className="text-danger hover:bg-danger-surface" disabled={busy} onClick={() => setConfirm(true)}>Cancel order</Button></>}
+          {cancelling}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-5 space-y-6" data-order-id={order.order_id}>
+      <div className="relative h-44 overflow-hidden rounded-2xl bg-butter sm:h-52">
+        <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_60%,rgba(255,255,255,0.6),transparent_70%)]" />
+        <Illustration name="pot" eager className="absolute top-1/2 left-1/2 h-[92%] w-auto -translate-x-1/2 -translate-y-1/2" />
+      </div>
+      <div>
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="status" className="font-display text-[2.5rem] leading-none sm:text-[3rem]">{label}</p>
+          {live && !terminal && !stale && <span className="inline-flex min-h-8 items-center rounded-full bg-success-surface px-3 text-base font-semibold text-success">Live</span>}
+        </div>
+        <p className="mt-2 flex items-center gap-2 text-lg"><Clock aria-hidden="true" className="size-5" />Quoted ETA {order.eta} min</p>
+      </div>
+      <section className="border-t border-border pt-5" aria-labelledby="timeline-heading">
+        <h2 id="timeline-heading" className="text-xl font-semibold">Simulated delivery timeline</h2>
+        <p className="text-sm text-muted-foreground">Accelerated for the demo, in seconds after placing. The quoted ETA above is in minutes.</p>
+        {step >= 0 ? (
+          <ol className="mt-4" aria-label="Accelerated delivery timeline">
+            {deliverySteps.map((stage, index) => {
+              const done = index < step;
+              const current = index === step;
+              return (
+                <li key={stage.status} aria-current={current ? "step" : undefined} className="relative flex items-center gap-4 pb-5 last:pb-0">
+                  {index < deliverySteps.length - 1 && <span aria-hidden="true" className={cn("absolute top-7 left-[13px] h-[calc(100%-1.75rem+0.25rem)] w-0.5", index < step ? "bg-success" : "border-l-2 border-dotted border-input")} />}
+                  <span aria-hidden="true" className={cn("relative z-10 grid size-7 shrink-0 place-items-center rounded-full",
+                    done || (current && terminal) ? "bg-success text-white" : current ? "bg-tomato ring-4 ring-tomato/20" : "border-2 border-input bg-card")}>
+                    {(done || (current && terminal)) && <Check className="size-4 stroke-[3]" />}
+                  </span>
+                  <span className={cn("flex-1 text-lg", current ? "font-semibold" : index > step ? "text-muted-foreground" : "")}>{stage.label}</span>
+                  <span className={cn("text-base tabular-nums", current ? "font-semibold" : "text-muted-foreground")}>{stage.seconds}s</span>
+                </li>
+              );
+            })}
+          </ol>
+        ) : <p className="mt-3 rounded-xl bg-stone px-4 py-3">This order was cancelled. No delivery will be made.</p>}
+      </section>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-y border-border py-3">
+        <p className="text-base text-muted-foreground" data-testid="order-verified">{verified}</p>
+        <Button variant="link" className="h-auto min-h-11 px-0" disabled={busy} onClick={refresh}><RefreshCw aria-hidden="true" />Refresh status</Button>
+      </div>
+      <div className="space-y-3 rounded-2xl border border-border bg-card p-5">
+        {items}
+        {totalRow}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {canCancel && <Button variant="destructive" size="lg" disabled={busy} onClick={() => setConfirm(true)}>Cancel order</Button>}
+        {cancelling}
+      </div>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { orderTools } from "../../src/contracts/orders";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine } from "./cart";
 import { openGenie } from "./welcome";
 
 const shopId = "R987";
@@ -79,17 +80,18 @@ test.describe("checkout over Browser and independent MCP", () => {
     await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
     await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
     await send("I'll take the first one");
-    await expect(page.getByText(`1 × ${dish}`, { exact: true })).toBeVisible();
+    await expect(cartLine(page, `1 × ${dish}`)).toBeVisible();
     await page.reload();
     await send("Make it two");
-    await expect(page.getByText(`2 × ${dish}`, { exact: true })).toBeVisible();
+    await expect(cartLine(page, `2 × ${dish}`)).toBeVisible();
     await send("Show dosa options within 250");
     await send("Review my order");
     await expect(page.getByRole("button", { name: "Approve ₹200" })).toBeVisible();
     // An explicit revision is the customer's authorization. It updates the cart cap and retires the open review.
     await send("Raise the budget to 350");
     await expect(page.getByText(/^Your budget for this order is now ₹350\./)).toBeVisible();
-    await expect(page.getByText(/^Budget ₹350 · set in this chat/)).toBeVisible();
+    await expect(page.getByRole("list", { name: "Active restrictions and preferences" }).getByRole("listitem").filter({ hasText: /^Up to ₹350 · (?:this|raised in) chat$/ })).toBeVisible();
+    await expect(page.getByText("₹150 left of ₹350", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Approve ₹200" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Track order", exact: true })).toHaveCount(0);
     await send("Review my order");
@@ -131,7 +133,7 @@ test.describe("checkout over Browser and independent MCP", () => {
     await page.getByRole("button", { name: "Review order", exact: true }).click();
     const review = page.getByRole("region", { name: "Order review" });
     const first = review.getByRole("button", { name: "Approve ₹2,100" });
-    await expect(review.getByText(/^Diet veg\b/)).toBeVisible();
+    await expect(review.getByText(/^Vegetarian · /)).toBeVisible();
     let decisions = 0;
     page.on("request", req => { if (req.url().endsWith("/decision")) decisions++; });
     await first.focus();
@@ -172,9 +174,9 @@ test.describe("checkout over Browser and independent MCP", () => {
     await page.getByRole("list", { name: "Matching dishes" }).last().getByRole("listitem").filter({ hasText: shop }).getByRole("button", { name: "View menu" }).click();
     await expect(page.getByText(new RegExp(`^${shop} has one dish, and it fits`))).toBeVisible();
     await page.getByRole("list", { name: "Menu dishes" }).last().getByRole("button", { name: "Add to cart" }).click();
-    await expect(page.getByText(`1 × ${dish}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${dish}`)).toBeVisible();
     await page.getByRole("button", { name: `Increase ${dish} quantity` }).click();
-    await expect(page.getByText(`2 × ${dish}`)).toBeVisible();
+    await expect(cartLine(page, `2 × ${dish}`)).toBeVisible();
     await page.getByRole("button", { name: "Review order", exact: true }).click();
     const review = page.getByRole("region", { name: "Order review" });
     await expect(review.getByText("Browser Test Road, Pune", { exact: false })).toBeVisible();
@@ -196,12 +198,12 @@ test.describe("checkout over Browser and independent MCP", () => {
       expect(await db.$count(orders, eq(orders.ownerId, owner.id))).toBe(1);
       await expect(page.getByText("Your cart is empty.")).toBeVisible();
       await page.getByRole("link", { name: "Track order", exact: true }).click();
-      await expect(page.getByRole("heading", { name: shop })).toBeVisible();
+      await expect(page.getByRole("heading", { name: shop, exact: true, level: 1 })).toBeVisible();
       await page.getByRole("button", { name: "Refresh status" }).click();
       await page.getByRole("button", { name: "Cancel order", exact: true }).click();
       await page.getByRole("alertdialog").getByRole("button", { name: "Cancel order", exact: true }).click();
       await expect(page.getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
-      await page.getByRole("link", { name: "Order history" }).click();
+      await page.getByRole("link", { name: "Orders", exact: true }).click();
       await expect(page.getByRole("link").filter({ hasText: shop })).toContainText("Cancelled");
     } finally {
       await pool.end();
@@ -210,7 +212,7 @@ test.describe("checkout over Browser and independent MCP", () => {
 
   test("personal checkout waits for the owner to approve in the browser", async ({ page, browser, baseURL }) => {
     await register(page, baseURL!);
-    await page.goto("/profile");
+    await page.goto("/profile?tab=connections");
     await page.getByRole("textbox", { name: "Connection label" }).fill("Independent checkout");
     await page.getByRole("button", { name: "Generate token" }).click();
     const token = await page.getByRole("textbox", { name: "New token" }).inputValue();

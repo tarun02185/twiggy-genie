@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
-import { AccountFrame } from "../../../components/account/frame";
+import { PageShell } from "../../../components/account/page-shell";
 import { ReviewCard } from "../../../components/checkout/review-card";
 import { accountEntry } from "../../../lib/account-navigation";
 import { readBrowserAccount } from "../../../server/browser-account";
@@ -14,5 +14,9 @@ export default async function ReviewPage({ params }: { params: Promise<{ id: str
   const next = `/review/${id.data}`;
   if (!account) redirect(accountEntry("/login", next));
   if (!account.profile) redirect(accountEntry("/onboarding", next));
-  return <AccountFrame title="Review order" wide><ReviewCard id={id.data} /></AccountFrame>;
+  return (
+    <PageShell title="Order request" back={{ href: "/genie", label: "Genie" }} width="narrow">
+      <div className="mt-5"><ReviewCard id={id.data} /></div>
+    </PageShell>
+  );
 }

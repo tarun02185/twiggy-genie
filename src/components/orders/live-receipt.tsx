@@ -2,6 +2,7 @@
 
 import { sessionFetch } from "../../lib/session-fetch";
 import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Order } from "../../contracts/checkout";
 import { OrderTracker } from "./order-tracker";
@@ -28,11 +29,16 @@ export function LiveReceipt({ id, placed, live }: { id: string; placed: Order | 
     return () => { window.clearTimeout(start); abort.abort(); };
   }, [id, order]);
 
+  const track = (
+    <Link href={`/orders/${id}`} className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary text-base font-semibold text-primary-foreground transition-colors hover:bg-primary-hover active:bg-primary-pressed">
+      Track order <ArrowRight aria-hidden="true" className="size-5" />
+    </Link>
+  );
   return (
-    <section aria-label="Order receipt" className="space-y-3 rounded-lg border border-border p-3">
-      <p>Order placed. <Link href={`/orders/${id}`} className="font-semibold text-primary underline">Track order</Link></p>
-      {order ? <OrderTracker initial={order} live={live} compact />
-        : !failed && <p className="text-sm text-muted-foreground">Checking the order status…</p>}
+    <section aria-label="Order receipt" className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(50,21,42,0.06)]">
+      {order ? <OrderTracker initial={order} live={live} compact action={track} />
+        : failed ? <div className="space-y-3"><p className="font-display text-3xl">Order placed</p><p className="text-base text-muted-foreground">The latest status couldn’t be loaded here. Open the order to check it.</p>{track}</div>
+          : <div className="space-y-3" aria-busy="true"><p className="text-sm text-muted-foreground">Checking the order status…</p><div className="h-24 animate-pulse rounded-xl bg-stone" /></div>}
     </section>
   );
 }

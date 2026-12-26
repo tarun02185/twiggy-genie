@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
 import { dishes, orders, profiles, user } from "../../src/db/schema";
 import { testDatabaseUrl } from "../integration/database";
+import { cartLine } from "./cart";
 import { openGenie, welcomeOn } from "./welcome";
 
 // P07.6 final verification: welcome suggestions must not disturb the conversation that
@@ -30,7 +31,6 @@ async function send(page: Page, text: string) {
   await expect(page.getByRole("status").filter({ hasText: "Working on it…" })).toHaveCount(0);
 }
 
-const cart = (page: Page) => page.locator("aside").filter({ has: page.getByRole("heading", { name: "Cart" }) });
 
 test.describe("welcome suggestions and the conversation that follows", () => {
   test.skip(!testDatabaseUrl || process.env.TWIGGY_LIVE_BROWSER === "1" || !welcomeOn || !process.env.TWIGGY_TEST_CLOCK,
@@ -66,7 +66,7 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     const dosaFirst = await label(dosas.getByRole("article").first());
     expect(dosaFirst).not.toBe(welcomeFirst);
     await send(page, "add the 1st one");
-    await expect(cart(page).getByText(`1 × ${dosaFirst}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${dosaFirst}`)).toBeVisible();
   });
 
   test("a menu opened from a welcome card owns \"add the 1st one\"", async ({ page, baseURL }) => {
@@ -80,7 +80,7 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     await expect(menu.getByRole("article").first()).toBeVisible();
     const menuFirst = await label(menu.getByRole("article").first());
     await send(page, "add the 1st one");
-    await expect(cart(page).getByText(`1 × ${menuFirst}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${menuFirst}`)).toBeVisible();
   });
 
   test("an ordinal picks from the latest displayed batch, including revealed choices", async ({ page, baseURL }) => {
@@ -92,7 +92,7 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     expect(await (await more).text()).toContain("event: done");
     const twelfth = await label(page.getByRole("article", { name: /^Option 12: / }));
     await send(page, "add the 12th one");
-    await expect(cart(page).getByText(`1 × ${twelfth}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${twelfth}`)).toBeVisible();
   });
 
   test("keeping the cart dismisses a restaurant switch even after a later yes", async ({ page, baseURL }) => {
@@ -103,15 +103,15 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     const original = await label(cards.first());
     const other = await label(cards.nth(1));
     await cards.first().getByRole("button", { name: "Add to cart" }).click();
-    await expect(cart(page).getByText(`1 × ${original}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${original}`)).toBeVisible();
     await cards.nth(1).getByRole("button", { name: "Add to cart" }).click();
     const dialog = page.getByRole("alertdialog");
     await dialog.getByRole("button", { name: "Keep existing cart" }).click();
     await expect(dialog).toHaveCount(0);
     await send(page, "yes");
     await page.reload();
-    await expect(cart(page).getByText(`1 × ${original}`)).toBeVisible();
-    await expect(cart(page).getByText(`1 × ${other}`)).toHaveCount(0);
+    await expect(cartLine(page, `1 × ${original}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${other}`)).toHaveCount(0);
   });
 
   test("reload and return never repeat the welcome", async ({ page, baseURL }) => {
@@ -197,9 +197,9 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     const quantity = Math.floor(2_000 / price) + 1;
     expect(quantity).toBeLessThanOrEqual(50);
     await card.getByRole("button", { name: "Add to cart" }).click();
-    await expect(cart(page).getByText(`1 × ${name}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${name}`)).toBeVisible();
     await send(page, `make it ${quantity}`);
-    await expect(cart(page).getByText(`${quantity} × ${name}`)).toBeVisible();
+    await expect(cartLine(page, `${quantity} × ${name}`)).toBeVisible();
     await page.getByRole("button", { name: "Review order", exact: true }).click();
     const review = page.getByRole("region", { name: "Order review" });
     const { db, pool } = createDatabase(testDatabaseUrl!);
