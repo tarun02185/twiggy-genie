@@ -125,6 +125,19 @@ export class EvalSession {
     return this.request("/api/chat", body, this.turnTimeout);
   }
 
+  /** Starts a chat turn and drops the stream as soon as the server answers (an interrupted client). */
+  async abortedChat(body: object): Promise<number> {
+    const controller = new AbortController();
+    const reply = await fetch(new URL("/api/chat", this.origin), {
+      method: "POST", redirect: "error", signal: controller.signal,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + this.bearer },
+      body: JSON.stringify(body),
+    });
+    controller.abort();
+    await reply.body?.cancel().catch(() => {});
+    return reply.status;
+  }
+
   /** One A06 turn: stream it, then read the authoritative turn and evidence from the owner's thread. */
   async submit(text: string, kind: TurnObservation["kind"], selection?: Selection, clientId: string = randomUUID()): Promise<TurnObservation> {
     const t0 = Date.now();

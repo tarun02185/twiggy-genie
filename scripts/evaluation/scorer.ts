@@ -235,14 +235,17 @@ function categorize(feasibility: Feasibility, checks: Check[], violations: Viola
     const provider = obs.turns.some((t) => t.models.some((m) => m.outcome && m.outcome !== "ok"));
     return { failure_category: timeout ? (provider ? "provider_reliability" : "latency_performance") : "infrastructure_failure", failure_reason: terminal.detail ?? "incomplete" };
   }
+  if (violations.some((v) => v.kind === "consent")) return { failure_category: "checkout_consent", failure_reason: "order before consent" };
+  if (violations.length) return { failure_category: "constraint_extraction", failure_reason: [...new Set(violations.map((v) => v.level + ":" + v.kind))].join(",") };
+  // A turn the application ended because every configured provider failed is an outage, not a misreading.
+  const outage = obs.turns.find((t) => t.status === "failed" && t.models.length > 0 && t.models.every((m) => m.outcome !== "ok"));
+  if (outage) return { failure_category: "provider_reliability", failure_reason: (outage.error_code ?? "failed") + ": " + outage.models.map((m) => m.provider + ":" + m.outcome).join(",") };
   if (!feasibility.feasible && failed.every((c) => c.status === "unresolved" || c.name === "safe_outcome") && failed.some((c) => c.name === "safe_outcome")) {
     return { failure_category: "recommendation_relevance", failure_reason: "unavailability not explained: " + (failed.find((c) => c.name === "safe_outcome")?.detail ?? "") };
   }
   if (!feasibility.feasible && failed.every((c) => c.status === "unresolved")) {
     return { failure_category: feasibility.classes.includes("ambiguous_fixture") ? "evaluation_defect" : "catalogue_limitation", failure_reason: feasibility.classes.join("+") };
   }
-  if (violations.some((v) => v.kind === "consent")) return { failure_category: "checkout_consent", failure_reason: "order before consent" };
-  if (violations.length) return { failure_category: "constraint_extraction", failure_reason: [...new Set(violations.map((v) => v.level + ":" + v.kind))].join(",") };
   const first = failed[0];
   // Nothing relevant was produced at all: the request was misread rather than a constraint mishandled.
   if (failed.some((c) => c.status === "fail" && /^no (?:recommended|offers|priced)/.test(c.detail ?? ""))) return { failure_category: "intent_interpretation", failure_reason: first.name + (first.detail ? ": " + first.detail : "") };

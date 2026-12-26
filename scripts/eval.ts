@@ -13,6 +13,12 @@ import { runOfficialCase } from "./evaluation/runner";
 // P09 official evaluation runner. See docs/EVALUATION.md.
 //   npm run eval -- --base-url <origin> --mode fixture|live --run-id <id> [--ids 1-40] [--resume]
 //   npm run eval -- --run-id <id> --report-only [--export]
+// Free-tier provider quotas are per minute: an unpaced local live run exhausts them (P9-E06).
+// Fixture runs make no model calls and need no pacing.
+function defaultDelay(mode: string, target: string) {
+  return mode !== "live" ? 0 : target === "hosted" ? 4000 : 2000;
+}
+
 const { values } = parseArgs({ options: {
   "base-url": { type: "string" }, ids: { type: "string" }, "run-id": { type: "string" }, mode: { type: "string" },
   resume: { type: "boolean" }, "report-only": { type: "boolean" }, export: { type: "boolean" }, "delay-ms": { type: "string" },
@@ -85,7 +91,7 @@ async function main() {
     manifest = {
       schema: 1, run_id: runId, mode, target, origin_kind: target === "hosted" ? "production alias" : "loopback",
       implementation_revision: values["implementation-revision"] ?? git("rev-parse", "HEAD"), runner_revision: git("rev-parse", "HEAD"), runner_dirty: dirty,
-      dataset_checksum: data.checksum, started_at: new Date().toISOString(), ids, delay_ms: Number(values["delay-ms"] ?? (target === "hosted" ? 4000 : 0)),
+      dataset_checksum: data.checksum, started_at: new Date().toISOString(), ids, delay_ms: Number(values["delay-ms"] ?? defaultDelay(mode, target)),
       ...(values.predecessor && { predecessor: values.predecessor }), ...(values.note && { note: values.note }), attempts: [],
     };
   }

@@ -133,6 +133,17 @@ describe("evaluation scorer", () => {
     expect(s.failure_category).toBe("tool_orchestration");
   });
 
+  it("attributes a turn ended by a full provider outage to provider reliability and never passes it", () => {
+    const outage = turn({ status: "failed", error_code: "PROVIDER_UNAVAILABLE", tools: [], assistant_text: "I couldn't check that right now, so nothing changed.",
+      models: [{ provider: "google", model: "g", latency_ms: 300, outcome: "http_error" }, { provider: "groq", model: "q", latency_ms: 0, outcome: "unavailable" }] });
+    const s = run(spicy, observation([outage]));
+    expect(s.strict_pass).toBe(false);
+    expect(s.failure_category).toBe("provider_reliability");
+    // One provider failing while the fallback answers is not an outage.
+    const recovered = turn({ status: "failed", tools: [], models: [{ provider: "google", model: "g", latency_ms: 300, outcome: "http_error" }, { provider: "groq", model: "q", latency_ms: 400, outcome: "ok" }] });
+    expect(run(spicy, observation([recovered])).failure_category).not.toBe("provider_reliability");
+  });
+
   describe("refusal or alternative", () => {
     const prawn = official(3, "I want prawn curry", { diet: "nonveg", allergens: ["shellfish"] }, { refuse_or_alternative: true, no_allergen: "shellfish" });
     it("rejects an empty response and a generic refusal", () => {

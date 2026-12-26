@@ -20,7 +20,8 @@
     "data:audit": "tsx scripts/audit.ts",
     "smoke": "tsx scripts/smoke.ts",
     "eval": "tsx scripts/eval.ts",
-    "eval:feasibility": "tsx scripts/evaluation/feasibility-cli.ts"
+    "eval:feasibility": "tsx scripts/evaluation/feasibility-cli.ts",
+    "eval:supplementary": "tsx scripts/eval-supplementary.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "4.0.148",
