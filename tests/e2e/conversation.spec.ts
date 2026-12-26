@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { eq, inArray } from "drizzle-orm";
 import { createDatabase } from "../../src/db/client";
-import { dishes, orders, profiles, restaurants, user } from "../../src/db/schema";
+import { conversations, dishes, orders, profiles, restaurants, turns, user } from "../../src/db/schema";
+import { initialState } from "../../src/db/repositories/conversations";
 import { testDatabaseUrl } from "../integration/database";
 import { cartLine, cartPanel, openCart } from "./cart";
 import { openGenie } from "./welcome";
@@ -51,6 +52,57 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
       await db.delete(dishes).where(inArray(dishes.id, ids));
       await db.delete(restaurants).where(eq(restaurants.id, shopId));
     } finally { await pool.end(); }
+  });
+
+  test("paging keeps each chat and message once, preserves the reading anchor and protects the next draft", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    const { db, pool } = createDatabase(testDatabaseUrl!);
+    const id = randomUUID();
+    try {
+      const [owner] = await db.select({ id: profiles.id, revision: profiles.revision }).from(profiles)
+        .innerJoin(user, eq(user.id, profiles.authUserId)).where(eq(user.email, emails.at(-1)!));
+      const state = initialState({ profileRevision: owner.revision, cartVersion: 0 });
+      const now = Date.now();
+      await db.insert(conversations).values(Array.from({ length: 21 }, (_, i) => ({
+        id: i === 0 ? id : randomUUID(), ownerId: owner.id, state, title: `History ${i}`, updatedAt: new Date(now - i * 1000),
+      })));
+      await db.insert(turns).values(Array.from({ length: 20 }, (_, i) => ({
+        ownerId: owner.id, conversationId: id, clientId: randomUUID(), baseRevision: i,
+        inputDigest: Buffer.alloc(32), userText: `Request ${i}`, assistantText: `Reply ${i}`, status: "complete" as const,
+        createdAt: new Date(now - (20 - i) * 1000), finishedAt: new Date(now),
+      })));
+    } finally { await pool.end(); }
+    await page.goto(`/genie/${id}`);
+    const history = page.getByRole("navigation", { name: "Conversations" });
+    await expect(history.getByRole("link")).toHaveCount(20);
+    await history.getByRole("button", { name: "More chats" }).click();
+    await expect(history.getByRole("link", { name: "History 20" })).toBeVisible();
+    const input = page.getByLabel("Message Genie");
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/chat", async route => { await held.promise; await route.continue(); });
+    await input.fill("Show me carousel curry");
+    const sending = page.waitForRequest("**/api/chat");
+    await input.press("Enter");
+    await sending;
+    await input.fill("Keep this next draft");
+    held.resolve();
+    await expect(page.getByRole("article").first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(input).toHaveValue("Keep this next draft");
+    await expect(history.getByRole("link")).toHaveCount(21);
+    await expect(page.getByText(/^Reply \d+$/)).toHaveCount(20);
+    const earlier = page.getByRole("button", { name: "Load earlier messages" });
+    await expect(earlier).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Add to cart" }).first()).toBeEnabled();
+    await expect(page.getByText(/^Reply \d+$/)).toHaveCount(19);
+    await earlier.scrollIntoViewIfNeeded();
+    const first = page.getByText("Reply 1", { exact: true });
+    const before = (await first.boundingBox())!.y;
+    await earlier.click();
+    await expect(page.getByText(/^Reply \d+$/)).toHaveCount(20);
+    await expect(earlier).toHaveCount(0);
+    expect(Math.abs((await first.boundingBox())!.y - before)).toBeLessThan(3);
   });
 
   test("a choice card keeps both servings and a tighter limit immediately blocks review", async ({ page, baseURL }) => {
@@ -123,7 +175,10 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByText("15 dishes · 14 fit vegetarian")).toBeVisible();
     await expect(drawer.getByText("Non-vegetarian")).toBeVisible();
+    await drawer.getByRole("button", { name: "Load more dishes" }).click();
+    await expect(drawer.getByRole("button", { name: "Add to cart" })).toHaveCount(14);
     await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Browse full menu" }).last()).toBeFocused();
 
     // Budget recovery: the cart stays at one until the customer raises the limit.
     await send("Keep it under 150");

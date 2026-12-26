@@ -14,7 +14,7 @@ export type OfferActions = {
   add: (offer: Offer) => void;
   swap: (offer: Offer) => void;
   menu: (offer: Offer) => void;
-  browse: (restaurantId: string) => void;
+  browse: (restaurantId: string, trigger: HTMLButtonElement) => void;
   more: () => void;
   disabled: boolean;
 };
@@ -96,7 +96,7 @@ export function OfferCarousel({ offers, list, reasons, swapping, latest, actions
     const node = scroller.current;
     if (!node) return;
     const card = node.querySelector<HTMLElement>("li");
-    node.scrollBy({ left: direction * ((card?.offsetWidth ?? 280) + 16), behavior: "smooth" });
+    node.scrollBy({ left: direction * ((card?.offsetWidth ?? 280) + 16), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   const onScroll = useCallback(() => {
     const node = scroller.current;
@@ -124,7 +124,7 @@ export function OfferCarousel({ offers, list, reasons, swapping, latest, actions
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {aside}
-          {list?.restaurant_id && <Button variant="outline" className="h-10 px-3 text-sm" onClick={() => actions.browse(list.restaurant_id!)}><UtensilsCrossed aria-hidden="true" />Browse full menu</Button>}
+          {list?.restaurant_id && <Button variant="outline" className="px-3 text-sm" onClick={event => actions.browse(list.restaurant_id!, event.currentTarget)}><UtensilsCrossed aria-hidden="true" />Browse full menu</Button>}
           {arrows && <>
             <Button variant="outline" size="icon" className="hidden rounded-full @[34rem]/list:inline-flex" aria-label="Previous options" onClick={() => step(-1)}><ChevronLeft aria-hidden="true" className="size-5" /></Button>
             <Button variant="outline" size="icon" className="hidden rounded-full @[34rem]/list:inline-flex" aria-label="Next options" onClick={() => step(1)}><ChevronRight aria-hidden="true" className="size-5" /></Button>

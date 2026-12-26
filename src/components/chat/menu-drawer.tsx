@@ -2,7 +2,7 @@
 
 import { sessionFetch } from "../../lib/session-fetch";
 import { ChevronDown, Clock, Leaf, Plus, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import type { Dish, Restaurant, UnavailableDish } from "../../contracts/discovery";
 import { displayDish } from "../../lib/dish-art";
@@ -20,10 +20,11 @@ type Menu = { restaurant: Restaurant; dishes: Dish[]; next_offset: number | null
  * every other dish with the reason it can't be ordered. Adding still goes through
  * the cart's MCP write, which re-checks all restrictions.
  */
-export function MenuDrawer({ restaurantId, conversationId, swapping, disabled, notice, onClose, onAdd, onSwap }: {
+export function MenuDrawer({ restaurantId, conversationId, swapping, disabled, notice, onClose, restoreFocus, onAdd, onSwap }: {
   restaurantId: string | null; conversationId: string | null; swapping: string | null; disabled: boolean;
   /** The latest cart edit outcome, shown inside the open sheet. */
   notice?: string;
+  restoreFocus: () => void;
   onClose: () => void; onAdd: (dish: Dish, restaurant: Restaurant) => void; onSwap: (dish: Dish) => void;
 }) {
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -32,35 +33,39 @@ export function MenuDrawer({ restaurantId, conversationId, swapping, disabled, n
   const [showAll, setShowAll] = useState(true);
   const side = useMediaQuery(medium, true) ? "right" : "bottom";
 
-  async function load(offset: number) {
+  const request = useRef<AbortController | null>(null);
+  const load = useCallback(async (offset: number) => {
     if (!restaurantId) return;
+    request.current?.abort();
+    const { signal } = request.current = new AbortController();
     setLoading(true);
     setError("");
     try {
       const params = new URLSearchParams({ restaurant_id: restaurantId, offset: String(offset), ...(conversationId && { conversation_id: conversationId }) });
-      const response = await sessionFetch(`/api/menu?${params}`, { cache: "no-store" });
+      const response = await sessionFetch(`/api/menu?${params}`, { cache: "no-store", signal });
       const result = await response.json() as { data?: Menu; error?: { message: string } };
+      if (signal.aborted) return;
       if (!response.ok || !result.data) throw new Error(result.error?.message ?? "Could not open this menu.");
       const page = result.data;
       setMenu((previous) => offset && previous ? { ...previous, dishes: [...previous.dishes, ...page.dishes], next_offset: page.next_offset } : page);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not open this menu.");
+      if (!signal.aborted) setError(failure instanceof Error ? failure.message : "Could not open this menu.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }
+  }, [restaurantId, conversationId]);
 
   useEffect(() => {
     if (!restaurantId) return;
     const timer = window.setTimeout(() => { setMenu(null); void load(0); }, 0);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restaurantId]);
+    return () => { window.clearTimeout(timer); request.current?.abort(); };
+  }, [restaurantId, load]);
 
   const unavailable = menu?.unavailable ?? [];
   return (
     <Sheet open={restaurantId !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side={side} className={cn("gap-0 overflow-y-auto bg-ivory p-0", side === "right" ? "w-full sm:max-w-[460px]" : "pb-safe")}>
+      <SheetContent side={side} onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(); }}
+        className={cn("gap-0 overflow-y-auto bg-ivory p-0", side === "right" ? "w-full sm:max-w-[460px]" : "pb-safe")}>
         {side === "bottom" && <div aria-hidden="true" className="mx-auto mt-3 h-1.5 w-12 shrink-0 rounded-full bg-border" />}
         <SheetHeader className="px-5 pt-5 pr-16 pb-3">
           <SheetTitle className="text-[2rem]">{menu?.restaurant.name ?? "Menu"}</SheetTitle>
@@ -93,7 +98,7 @@ export function MenuDrawer({ restaurantId, conversationId, swapping, disabled, n
                           <p className="min-w-0 font-display text-xl leading-6 break-words">{base}</p>
                           <p className="text-lg font-semibold tabular-nums">{rupees.format(dish.price)}</p>
                         </div>
-                        <p className="mt-0.5 text-[15px] text-muted-foreground">{variant ? `${variant} · ` : ""}{rupees.format(dish.price)}</p>
+                        {variant && <p className="mt-0.5 text-[15px] text-muted-foreground">{variant}</p>}
                         <div className="mt-1 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
                           <div className="min-w-0 space-y-0.5 text-sm">
                             <p className="flex items-center gap-1.5 whitespace-nowrap"><Clock aria-hidden="true" className="size-4 shrink-0" />{dish.eta} min · Spice {dish.spice_level}/5</p>

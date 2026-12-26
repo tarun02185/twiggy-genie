@@ -84,7 +84,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const router = useRouter();
   const [detail, setDetail] = useState(initial);
   // Turns older than the latest saved page: loaded with Load earlier messages, or kept when a reload shifts the page.
-  const [older, setOlder] = useState<{ turns: PublicTurn[]; exhausted: boolean }>({ turns: [], exhausted: false });
+  const [older, setOlder] = useState<{ turns: PublicTurn[]; exhausted: boolean }>({ turns: [], exhausted: !initial?.next_cursor });
   const detailRef = useRef(initial);
   const olderRef = useRef(older);
   const [recentThreads, setRecentThreads] = useState(threads);
@@ -102,6 +102,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const cartRead = useRef<AbortController | null>(null);
   const [staleCart, setStaleCart] = useState(true);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const [replacement, setReplacement] = useState<{ dish: { dish_id: string; name: string }; restaurant: string; version: number } | null>(null);
   const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
   const [focusReview, setFocusReview] = useState(false);
@@ -150,7 +151,12 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     const shown = [...olderRef.current.turns, ...(detailRef.current?.turns ?? [])];
     const first = loaded.turns[0]?.id;
     const index = first ? shown.findIndex((turn) => turn.id === first) : -1;
-    if (index > 0 && detailRef.current?.id === loaded.id) {
+    if (index < 0 && shown.length) {
+      // The entire latest page changed elsewhere. Don't splice two non-contiguous pages.
+      const next = { turns: [], exhausted: !loaded.next_cursor };
+      olderRef.current = next;
+      setOlder(next);
+    } else if (index > 0 && detailRef.current?.id === loaded.id) {
       const next = { ...olderRef.current, turns: shown.slice(0, index) };
       olderRef.current = next;
       setOlder(next);
@@ -347,7 +353,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         switch (event.name) {
           case "accepted":
             accepted = true;
-            if (!override) { setDraft(""); setVoiceDraft(null); }
+            // The customer may already be composing the next turn while the POST is in flight.
+            if (!override && composer.current?.value === draft) { setDraft(""); setVoiceDraft(null); }
             setPending((turn) => turn && { ...turn, id: event.data.turn_id });
             break;
           case "tool":
@@ -550,7 +557,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const offerActions: OfferActions = {
     add, swap: (offer) => swapTo(offer.best.dish_id),
     menu: (offer) => void send(undefined, { text: `View menu at ${offer.restaurant.name}`, selection: { kind: "menu", ref: offer.best.dish_id } }),
-    browse: (restaurantId) => setMenuFor(restaurantId),
+    browse: (restaurantId, trigger) => {
+      menuTrigger.current = trigger;
+      setCartNotice("");
+      setMenuFor(restaurantId);
+    },
     more: () => void send(undefined, { text: "Show more options", selection: { kind: "more", ref: "list" } }),
     disabled: cartDisabled,
   };
@@ -580,7 +591,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     }
     if (!restored.current) {
       restored.current = true;
-      const stored = roomId ? window.sessionStorage.getItem(scrollKey(roomId)) : null;
+      let stored = null;
+      try { if (roomId) stored = window.sessionStorage.getItem(scrollKey(roomId)); } catch { /* Storage is optional. */ }
       node.scrollTop = stored !== null ? Number(stored) : node.scrollHeight;
       follow.current = atEnd(node);
       return;
@@ -597,7 +609,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     if (!node) return;
     follow.current = atEnd(node);
     if (follow.current) setJump(false);
-    if (roomId) window.sessionStorage.setItem(scrollKey(roomId), String(Math.round(node.scrollTop)));
+    try {
+      if (roomId) window.sessionStorage.setItem(scrollKey(roomId), String(Math.round(node.scrollTop)));
+    } catch { /* Private browsing can disable storage. */ }
   }
   function jumpToLatest() {
     const node = thread.current;
@@ -836,6 +850,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       )}
       <MenuDrawer restaurantId={menuFor} conversationId={roomId} swapping={replacing && liveCart?.restaurant_id === menuFor ? replacing.dishId : null}
         disabled={cartDisabled} notice={cartNotice} onClose={() => setMenuFor(null)}
+        restoreFocus={() => menuTrigger.current?.focus({ preventScroll: true })}
         onAdd={(dish: Dish, restaurant: Restaurant) => add({ best: dish, restaurant })} onSwap={(dish) => swapTo(dish.dish_id)} />
       <AlertDialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
         <AlertDialogContent>
