@@ -6,7 +6,7 @@ import { conversations, dishes, orders, profiles, restaurants, turns, user } fro
 import { initialState } from "../../src/db/repositories/conversations";
 import { testDatabaseUrl } from "../integration/database";
 import { cartLine, cartPanel, openCart } from "./cart";
-import { openGenie } from "./welcome";
+import { openGenie, welcomeOn } from "./welcome";
 
 // Reserved fixture IDs: one Chennai restaurant with fourteen vegetarian dishes
 // and one non-vegetarian dish, so lists page, replacements exist and the full
@@ -105,6 +105,50 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     expect(Math.abs((await first.boundingBox())!.y - before)).toBeLessThan(3);
   });
 
+  test("double activation starts one chat and a truncated stream reconciles without replay", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await openGenie(page);
+    const held = Promise.withResolvers<void>();
+    let creates = 0;
+    await page.route("**/api/conversations", async route => {
+      if (route.request().method() === "POST" && !route.request().postDataJSON().reuse_empty) {
+        creates++;
+        await held.promise;
+      }
+      await route.continue();
+    });
+    const newChat = page.getByRole("button", { name: "New chat" });
+    const created = page.waitForResponse(r => r.url().endsWith("/api/conversations") && r.request().method() === "POST");
+    await newChat.dblclick();
+    try { await expect(newChat).toBeDisabled(); }
+    finally { held.resolve(); }
+    const { id } = await (await created).json();
+    await expect(page).toHaveURL(`${baseURL}/genie/${id}`);
+    if (welcomeOn) await expect(page.getByRole("list", { name: "Matching dishes" })).toBeVisible();
+    await expect(newChat).toBeEnabled();
+    expect(creates).toBe(1);
+    let submissions = 0;
+    await page.route("**/api/chat", async route => {
+      submissions++;
+      const response = await route.fetch();
+      const frames = await response.text();
+      expect(frames).toContain("event: done");
+      const accepted = frames.split(/\r?\n\r?\n/)[0];
+      expect(accepted).toContain("event: accepted");
+      await route.fulfill({ status: 200, contentType: "text/event-stream", body: accepted + "\n\n" });
+    });
+    const input = page.getByLabel("Message Genie");
+    await input.fill("Show me carousel curry");
+    await input.press("Enter");
+    const transcript = page.getByRole("region", { name: "Conversation", exact: true });
+    await expect(transcript.getByRole("article", { name: /^Option 1: Carousel Curry/ }).last()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(input).toHaveValue("");
+    await page.reload();
+    await expect(transcript.getByText("Show me carousel curry", { exact: true })).toHaveCount(1);
+    expect(submissions).toBe(1);
+  });
+
   test("short and narrow layouts keep the conversation, draft and keyboard controls usable", async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await register(page, baseURL!);
@@ -130,6 +174,11 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
       await expect(page.getByRole("button", { name: "Send", exact: true })).toBeInViewport({ ratio: 1 });
     }
     await input.fill("");
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.getByRole("button", { name: "Skip to cart" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Your cart" })).toBeFocused();
+    await page.setViewportSize({ width: 640, height: 400 });
     const transcript = page.getByRole("region", { name: "Conversation", exact: true });
     expect((await transcript.boundingBox())!.height).toBeGreaterThanOrEqual(200);
     const nav = page.getByRole("button", { name: "Open navigation" });

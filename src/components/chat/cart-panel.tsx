@@ -46,7 +46,7 @@ export function CartPanel({ cart, disabled, stale, edit, notice, replacing, onRe
     <aside aria-labelledby="cart-heading" className={cn("@container/cart flex min-h-0 flex-col", className)}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 id="cart-heading" className="flex items-center gap-3 font-display text-[2rem] leading-none sm:text-[2.25rem]">
+          <h2 id="cart-heading" tabIndex={-1} className="flex items-center gap-3 font-display text-[2rem] leading-none sm:text-[2.25rem]">
             <ShoppingBag aria-hidden="true" className="size-8 shrink-0 stroke-[1.75]" />Your cart
           </h2>
           <p className="mt-2 text-base text-muted-foreground">Shared across chats</p>

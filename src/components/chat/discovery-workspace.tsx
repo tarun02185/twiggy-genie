@@ -4,7 +4,7 @@ import { sessionFetch } from "../../lib/session-fetch";
 import { ArrowDown, ArrowUp, Flame, HandPlatter, Leaf, Menu, Mic, ShoppingBag, Soup, Square, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type FocusEvent, type FormEvent, type ReactNode } from "react";
 import { cn } from "cn";
 import type { BrowserCartAction } from "../../contracts/cart";
 import type { ChatAction, ChatInput, ConversationDetail, PublicTurn } from "../../contracts/chat";
@@ -82,6 +82,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   welcome?: boolean; liveTracking?: boolean; voice?: boolean; memory?: boolean; name?: string; meal?: Meal | null;
 }) {
   const router = useRouter();
+  const [starting, startChat] = useTransition();
   const [detail, setDetail] = useState(initial);
   // Turns older than the latest saved page: loaded with Load earlier messages, or kept when a reload shifts the page.
   const [older, setOlder] = useState<{ turns: PublicTurn[]; exhausted: boolean }>({ turns: [], exhausted: !initial?.next_cursor });
@@ -257,14 +258,17 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
     composer.current?.focus();
   }
 
-  async function newChat() {
-    try {
-      const room = await createThread();
-      setNavOpen(false);
-      router.push(`/genie/${room.id}`);
-    } catch {
-      setNotice("Could not start a conversation. Try again.");
-    }
+  function newChat() {
+    if (starting) return;
+    startChat(async () => {
+      try {
+        const room = await createThread();
+        setNavOpen(false);
+        router.push(`/genie/${room.id}`);
+      } catch {
+        setNotice("Could not start a conversation. Try again.");
+      }
+    });
   }
 
   async function moreThreads() {
@@ -641,7 +645,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
 
   const populated = Boolean(liveCart?.items.length);
   const reviewDisabled = cartDisabled || !liveCart?.items.length || Boolean(liveCart?.blocked.length);
-  const openCart = () => { if (isLarge) setCartPanel(true); else setCartSheet(true); };
+  const openCart = () => {
+    if (!isLarge) { setCartSheet(true); return; }
+    setCartPanel(true);
+    window.requestAnimationFrame(() => document.getElementById("cart-heading")?.focus());
+  };
   const panelShown = cartPanel || populated;
   function closeCartPanel() { setCartPanel(false); window.setTimeout(focusCartTrigger, 0); }
   const cartProps = {
@@ -761,8 +769,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
             <div className="flex gap-4 overflow-hidden">{[0, 1, 2].map((card) => <div key={card} className="h-[22rem] shrink-0 basis-[86%] animate-pulse rounded-2xl bg-stone sm:basis-[calc(50%-0.5rem)] xl:basis-[calc(33.333%-0.667rem)]" />)}</div>
           </div>
         )}
-        {review}
       </div>
+      {review}
       {receipts.length > 0 && <div className="space-y-4">{receipts}</div>}
       {replaceBanner}
     </div>
@@ -778,8 +786,8 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         )}
         <div className="min-w-0 space-y-7" aria-live="polite" aria-busy={busy}>
           {turns.map((turn) => renderTurn(turn))}
-          {review}
         </div>
+        {review}
         {receipts.length > 0 && <div className="space-y-4">{receipts}</div>}
         {replaceBanner}
       </div>
@@ -789,8 +797,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   return (
     <div className="flex h-dvh overflow-hidden bg-card select-none">
       <a href="#genie-message" className="sr-only z-50 rounded-lg bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to message</a>
+      <button type="button" className="sr-only z-50 rounded-lg bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2" onClick={openCart}>Skip to cart</button>
       <aside aria-label="Navigation" className="hidden w-[256px] shrink-0 border-r border-border bg-ivory xl:flex">
-        {isWide && <WorkspaceNav threads={recentThreads} activeId={roomId} busy={busy} onNewChat={newChat} more={Boolean(threadCursor)} loadingMore={loadingThreads} onMore={() => void moreThreads()} name={name} />}
+        {isWide && <WorkspaceNav threads={recentThreads} activeId={roomId} busy={busy || starting} onNewChat={newChat} more={Boolean(threadCursor)} loadingMore={loadingThreads} onMore={() => void moreThreads()} name={name} />}
       </aside>
       <div className="flex min-w-0 flex-1">
         <div className="relative flex min-w-0 flex-1 flex-col">
@@ -836,7 +845,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
             }}>
             <SheetTitle className="sr-only">Navigation</SheetTitle>
             <SheetDescription className="sr-only">New chat, orders, recent chats and your account.</SheetDescription>
-            <WorkspaceNav threads={recentThreads} activeId={roomId} busy={busy} onNewChat={newChat} more={Boolean(threadCursor)} loadingMore={loadingThreads} onMore={() => void moreThreads()} name={name} />
+            <WorkspaceNav threads={recentThreads} activeId={roomId} busy={busy || starting} onNewChat={newChat} more={Boolean(threadCursor)} loadingMore={loadingThreads} onMore={() => void moreThreads()} name={name} />
           </SheetContent>
         </Sheet>
       )}
