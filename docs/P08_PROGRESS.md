@@ -1,6 +1,6 @@
 # P08 · UI/UX design and frontend integration · progress
 
-Approved inputs: the P08 visual brief and six reference boards (local `P08_HANDOFF/`, untracked), [UI inventory](UI_UX_DESIGN.md) C01–C11, [journeys](APP_FLOW.md) F01–F09 and the [P08 gate](IMPLEMENTATION_PLAN.md#p08). Baseline is `c754e31` (P07.10). Backend, MCP, contracts, policies and transaction paths are out of scope and unchanged.
+The approved inputs are the P08 visual brief and six reference boards (local `P08_HANDOFF/`, untracked), [UI inventory](UI_UX_DESIGN.md) C01–C11, [journeys](APP_FLOW.md) F01–F09 and the [P08 gate](IMPLEMENTATION_PLAN.md#p08). Baseline is `c754e31` (P07.10). P08 reads the account display name on the server. MCP, contracts, policies and transaction paths are unchanged.
 
 ## Audit summary (before P08)
 
@@ -31,8 +31,8 @@ Approved inputs: the P08 visual brief and six reference boards (local `P08_HANDO
 
 ## Decisions
 
-- No backend, API, contract, MCP, policy or schema change. The only server edit returns the signed-in user's display name with the browser account (`readBrowserAccount`) for the greeting and rail.
-- Test selectors follow the approved wording where the design renames a control (Create account, Welcome back, Save and continue, Your food preferences). Each changed assertion keeps the behaviour it checked.
+- The only server edit returns the signed-in user's display name with the browser account (`readBrowserAccount`) for the greeting and rail.
+- Test selectors follow the approved wording where the design renames a control (Create account, Welcome back, Save and continue, Your food preferences). See the independent assertion review below.
 - Cart budget text no longer guesses ownership (“from your profile”). It shows “₹X left of ₹Y” or “₹X over ₹Y”; the bar appears only for a known positive limit. Chat limits are labelled on the chips (“Up to ₹300 · this chat” / “raised in chat”).
 - The wide-screen cart panel opens when the cart has items or the customer opens it, and stays open for the rest of that visit (empty state included), so a just-emptied cart is visible after an order.
 - Dish names show the base name in display type with the variant (Regular, Large…) as a sub-line; cart lines, review lines and offer cards keep the full name in their accessible names.
@@ -52,7 +52,7 @@ Approved inputs: the P08 visual brief and six reference boards (local `P08_HANDO
 | conversation | Over-limit text `^₹N over ₹150$`; raised limit via chip; selection drag scrolls its start text into view first | New wording; taller cards moved the start above the thread viewport |
 | recommend | ETA parsed from “N min · …”; cart opened before the line check (sheet on mobile) | New card meta line |
 
-## Verification log
+## Original implementation verification log through `f023a68`
 
 | Check | Result |
 |---|---|
@@ -69,10 +69,41 @@ Approved inputs: the P08 visual brief and six reference boards (local `P08_HANDO
 | Visual comparison with boards 01–06 | Screenshots at 390, 768, 1024, 1440 compared and iterated (kept local) |
 | Hosted deployment | Not run: P08 forbids deploying |
 
-## Outstanding
+## Independent review · 26 December 2026
 
-- Hosted verification on an authorised candidate (plan step 3) is not done; it needs a deployment, which P08 excludes.
-- Real microphone permission prompts, screen readers (NVDA/VoiceOver) and Safari/Firefox were not exercised; Chromium only.
-- Dishes outside the six illustrated bases use the pastel brand fallback.
-- At 200 % zoom on a short window (640×400) the header and composer leave about 135 px for the thread; it scrolls, but is tight.
-- The cart notice (“Added …”) stays until the next cart message, even after an order empties the cart (existing notice behaviour, unchanged).
+Reviewed the complete `c754e31..f023a68` diff across `369d17e`, `f3b2b2c` and `f023a68`. Reproduced the original flags-off result of 17 passed and 18 skipped. The expanded runs below include the fixes. Raw screenshots, logs and browser probes stay local.
+
+### Findings and reproductions
+
+| Severity | Reproduction and observed impact | Resolution |
+|---|---|---|
+| High | Add Review Dosa, type “Review my order”, approve ₹100 and hold the decision response. Quantity, Edit cart and Send remained enabled. Changing quantity in another client could leave the old approval visible on refocus. | `9a54c22` locks competing actions during a decision and reconciles review state with the latest cart. The regression checks one receipt and retirement of the old approval. No duplicate order or approval bypass was observed. |
+| High | Hold an empty cart read, commit an add, drop its response and the recovery read, then release the old read. The out-of-date warning disappeared while the customer still lacked a verified cart. | `9a54c22` cancels obsolete reads, guards versions and blocks action until refresh succeeds. The mobile test recovers the committed quantity. |
+| Medium | Complete the typed checkout above. “Added Review Dosa. Total ₹100.” remained alongside an empty cart. | `9a54c22` clears obsolete notices on newer actions, snapshots and checkout. Mobile feedback is available with the sheet closed. |
+| Medium | Delay chat acceptance and edit the next draft. The accepted event erased the edit. At the 20-to-21 turn boundary the UI also offered an empty earlier page. | `9e484a0` preserves subsequent input and tracks exhausted history. Tests cover 21 chats, reload, unique turns and less than 3 px of anchor movement. |
+| Medium | Double-click New chat with the create response held. Two creation POSTs were issued. | `2ceccd3` disables repeated creation while pending. Cutting a separate reply stream after acceptance also confirmed recovery with one submission and one saved prompt after reload. |
+| Medium | At 640×400 the enabled transcript had 138 CSS px. At 360×800 the first welcome card began below the fold. Narrow recording and account controls crowded adjacent actions. | `adf157a` increased the transcript to 242 CSS px, brought the first card to about y=682, centred the empty welcome when suggestions are off and kept controls and provider disclosures available. |
+| Medium | Escape from Browse full menu lost the trigger. A fast mobile review could lose heading focus as the sheet closed. Start recording while Listen is pending to expose competing playback. | `9e484a0` and `adf157a` restore focus, cancel obsolete menu and speech requests and handle reduced motion. `2ceccd3` adds Skip to cart and keeps the ticking review outside the live transcript. |
+| Low | A fresh enabled welcome produced three extra browser cart view requests alongside the streamed snapshot. | `9a54c22` reuses the streamed cart. The final probe counted zero extra views. Refresh still runs on focus, reconnect and incomplete results. |
+
+### Contract and test review
+
+- The server change in `f3b2b2c` uses the same verified session and user/session IDs as `readBrowserPrincipal` for the owner-scoped profile lookup. It trims the signed-in name for display without a second account lookup. The identity test checks the first name in the greeting and full name in navigation. No API, bearer, evaluation token, MCP, authorisation or migration change was needed.
+- Reviewed the original test edits against the pre-P08 journeys. Renamed controls, sheet opening and selection positioning follow the design. An accessible line name alone could mask missing visible quantity, and the revised budget copy omitted source information. Added visible quantity and restriction-chip assertions. Retained held-key, lost response, external consent, two-stage approval, replacement, native selection and order tracking checks.
+- Local Chromium used an isolated PostgreSQL `_test` database and real HTTP MCP. Language and speech providers and microphone input were fixtures. Network delays, dropped replies and interrupted streams were injected in Playwright. No paid or hosted calls were needed.
+
+### Independent verification
+
+| Local check | Result |
+|---|---|
+| ESLint, TypeScript, production build with database variables cleared | Passed, 31 routes |
+| Vitest with isolated PostgreSQL | 396 passed, 5 skipped across 37 passing and 2 skipped files |
+| Chromium with optional features disabled | 22 passed, 18 skipped |
+| Follow-up check of the exact “Up to ₹150 · this chat” label when a tighter budget blocks approval | Passed in both modes after strengthening the assertion |
+| Chromium with memory, time hints, Hinglish, tracking stream and voice enabled at 13:00 IST | 39 passed, 1 skipped (voice-off case). Includes Hinglish voice to receipt, two approvals over ₹2,000, hidden-tab tracking and sign-out cleanup. |
+| axe-core WCAG A/AA checks in Chromium | Zero violations in 31 screen and viewport checks per mode, 62 checks total |
+| Responsive and keyboard | Inspected rendered screens across 360, 390, 640, 768, 1024, 1280 and 1440 CSS px. Checked composer, cart and menu focus, profile tabs, approval heading and text selection. The 640×400 viewport simulates 1280×800 at 200% zoom. |
+
+### Release assessment
+
+Local P08 checks passed. The candidate is ready for authorised hosted verification. Release sign-off remains open pending that gate. Real microphones and permission prompts, live providers, manual screen reader use, native browser zoom, Safari and Firefox remain unverified. Missing illustrations retain the approved fallback. No dependency, infrastructure or artwork changes in this review. No push, CI run, deployment or P09 work.

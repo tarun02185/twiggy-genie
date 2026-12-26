@@ -209,6 +209,8 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     await expect(review.getByText(`2 × ${name}`)).toBeVisible();
     await send("Set my budget to 150");
     await expect(review).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Active restrictions and preferences" })
+      .getByRole("listitem").filter({ hasText: /^Up to ₹150 · this chat$/ })).toBeVisible();
     await expect(cartPanel(page).getByText(/^₹\d+ over ₹150$/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Review order", exact: true })).toBeDisabled();
     await expect(cartLine(page, `2 × ${name}`)).toBeVisible();
