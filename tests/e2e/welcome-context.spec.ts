@@ -116,7 +116,15 @@ test.describe("welcome suggestions and the conversation that follows", () => {
 
   test("reload and return never repeat the welcome", async ({ page, baseURL }) => {
     await register(page, baseURL!);
+    await page.setViewportSize({ width: 360, height: 800 });
+    let reads = 0;
+    page.on("request", req => {
+      if (req.url().endsWith("/api/cart/action") && req.postDataJSON().action === "view") reads++;
+    });
     await openGenie(page);
+    await expect(page.getByRole("article").first()).toBeInViewport({ ratio: 0.15 });
+    expect(reads).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 1440, height: 900 });
     const posts: string[] = [];
     page.on("request", (request) => { if (request.url().endsWith("/api/chat") && request.method() === "POST") posts.push(request.url()); });
     for (let index = 0; index < 2; index++) {

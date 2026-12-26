@@ -84,10 +84,21 @@ test("signs up, completes onboarding, edits the profile, and signs out", async (
   await page.getByLabel("Default budget").fill("0");
   await page.getByRole("button", { name: "Save and continue" }).click();
   await expect(page).toHaveURL(genieHome);
+  await expect(page.getByRole("heading", { name: /, Browser\?$/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Browser Diner.*Profile/ })).toBeVisible();
   await page.goto("/onboarding");
   await expect(page).toHaveURL(genieHome);
 
   await page.getByRole("link", { name: "Profile" }).click();
+  await page.setViewportSize({ width: 360, height: 800 });
+  const logo = await page.getByRole("link", { name: "Twiggy Genie" }).boundingBox();
+  const logout = await page.getByRole("button", { name: "Sign out" }).boundingBox();
+  expect(logo!.x + logo!.width).toBeLessThanOrEqual(logout!.x);
+  await page.getByRole("tab", { name: "Preferences" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("textbox", { name: "Connection label" })).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.getByLabel("Default budget")).toHaveValue("0");
   await expect(page.getByLabel("Peanuts", { exact: true })).toBeChecked();
   await page.getByLabel("Default budget").fill("");

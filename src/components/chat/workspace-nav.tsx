@@ -24,7 +24,7 @@ export function WorkspaceNav({ threads, activeId, busy, onNewChat, more, loading
   more: boolean; loadingMore: boolean; onMore: () => void; name: string; className?: string;
 }) {
   return (
-    <div className={cn("flex h-full min-h-0 flex-col", className)}>
+    <div className={cn("flex h-full min-h-0 flex-col overflow-y-auto", className)}>
       <div className="px-4 pt-5">
         <Link href="/genie" className="inline-flex rounded-lg" aria-label="Twiggy Genie, Genie home"><Wordmark stacked /></Link>
         <Button className="mt-6 w-full justify-start gap-3 px-5" size="lg" disabled={busy} onClick={onNewChat}><Plus aria-hidden="true" className="size-5" />New chat</Button>
@@ -32,7 +32,7 @@ export function WorkspaceNav({ threads, activeId, busy, onNewChat, more, loading
           <ShoppingBag aria-hidden="true" className="size-5" />Orders
         </Link>
       </div>
-      <div className="mt-4 flex min-h-0 flex-1 flex-col px-4">
+      <div className="mt-4 flex min-h-24 flex-1 flex-col px-4">
         <h2 className="px-1 text-[15px] font-semibold">Recent chats</h2>
         <nav aria-label="Conversations" className="mt-2 min-h-0 flex-1 overflow-y-auto pb-2 [scrollbar-width:thin]">
           {threads.length === 0 && <p className="px-1 py-2 text-sm text-muted-foreground">Your chats will appear here.</p>}

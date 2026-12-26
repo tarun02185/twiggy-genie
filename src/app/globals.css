@@ -141,6 +141,51 @@
   }
 }
 
+/* A short visual viewport (zoom or software keyboard) needs a single header row. */
+@media (max-height: 500px) {
+  .genie-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-inline: 0.5rem;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .genie-toolbar {
+    display: contents;
+  }
+  .genie-toolbar > a {
+    display: none;
+  }
+  .genie-toolbar > div {
+    order: 1;
+  }
+  .genie-restrictions {
+    flex: 1;
+    min-width: 0;
+    min-height: 3rem;
+    padding: 0;
+    border: 0;
+  }
+  .genie-restrictions :is(div, ul) {
+    flex-wrap: nowrap;
+  }
+  .genie-restrictions ul {
+    overflow-x: auto;
+    margin-right: 0;
+  }
+  .genie-composer {
+    padding-block: 4px max(4px, env(safe-area-inset-bottom));
+    max-height: 48dvh;
+    overflow-y: auto;
+  }
+}
+
+@media (min-width: 1280px) and (max-height: 500px) {
+  .genie-toolbar {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation-duration: 0.01ms !important;

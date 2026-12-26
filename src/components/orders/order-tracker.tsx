@@ -218,7 +218,7 @@ export function OrderTracker({ initial, live = false, compact = false, action }:
         <p className="flex items-center gap-2 text-base"><Clock aria-hidden="true" className="size-5" />Est. {order.eta} min <span className="text-muted-foreground">quoted ETA</span></p>
         <div className={cn("rounded-2xl px-4 py-3", order.status === "CANCELLED" ? "bg-stone" : order.status === "DELIVERED" ? "bg-success-surface" : "bg-blush")}>
           <p className="text-lg font-semibold text-tomato-ink">
-            {live && !terminal && <span aria-hidden="true">Live <span className="px-0.5">•</span> </span>}<span role="status">{label}</span>
+            {live && !terminal && !stale && <span aria-hidden="true">Live <span className="px-0.5">•</span> </span>}<span role="status">{label}</span>
           </p>
           <p className="text-sm text-muted-foreground">Simulated delivery timeline · {order.eta} min quoted ETA</p>
           {step >= 0 && (

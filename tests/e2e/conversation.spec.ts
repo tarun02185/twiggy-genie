@@ -105,6 +105,42 @@ test.describe("grounded carousel, replacement mode and recovery", () => {
     expect(Math.abs((await first.boundingBox())!.y - before)).toBeLessThan(3);
   });
 
+  test("short and narrow layouts keep the conversation, draft and keyboard controls usable", async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await register(page, baseURL!);
+    await openGenie(page);
+    const input = page.getByLabel("Message Genie");
+    const skip = page.getByRole("link", { name: "Skip to message" });
+    await skip.focus();
+    await page.keyboard.press("Enter");
+    await expect(input).toBeFocused();
+    await input.fill("Show me carousel curry");
+    await input.press("Enter");
+    await expect(page.getByRole("article").last()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(input).toBeFocused();
+    const draft = "पनीर " + "x".repeat(375);
+    await input.fill(draft);
+    for (const width of [360, 390, 768, 1024, 1440, 640]) {
+      await page.setViewportSize({ width, height: width === 640 ? 400 : 800 });
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue(draft);
+      const form = input.locator("xpath=ancestor::form");
+      expect(await form.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await input.fill("");
+    const transcript = page.getByRole("region", { name: "Conversation", exact: true });
+    expect((await transcript.boundingBox())!.height).toBeGreaterThanOrEqual(200);
+    const nav = page.getByRole("button", { name: "Open navigation" });
+    await nav.click();
+    await page.keyboard.press("Escape");
+    await expect(nav).toBeFocused();
+    await openCart(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: /^Cart\b/ })).toBeFocused();
+  });
+
   test("a choice card keeps both servings and a tighter limit immediately blocks review", async ({ page, baseURL }) => {
     await register(page, baseURL!);
     await openGenie(page);

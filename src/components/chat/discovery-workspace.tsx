@@ -61,7 +61,7 @@ function suggestions(profile: WorkspaceProfile, memory: boolean) {
 }
 
 function greetingFor(name: string, meal: Meal | null) {
-  const first = name.trim().split(/\s+/)[0]?.slice(0, 24);
+  const first = Array.from(name.trim().split(/\s+/)[0]).slice(0, 24).join("");
   const ask = meal === "breakfast" ? "What’s for breakfast" : meal === "lunch" ? "What’s for lunch" : meal === "dinner" ? "What’s for dinner"
     : meal === "snack" ? "Snack time" : "What would you like to eat";
   return first ? `${ask}, ${first}?` : `${ask}?`;
@@ -106,6 +106,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   const [replacement, setReplacement] = useState<{ dish: { dish_id: string; name: string }; restaurant: string; version: number } | null>(null);
   const [reviewId, setReviewId] = useState(initial?.state.reviewId ?? null);
   const [focusReview, setFocusReview] = useState(false);
+  const reviewAfterSheet = useRef(false);
   const displayedStage = useRef<{ id: string; stage: number } | null>(null);
   const rememberStage = useCallback((stage: { id: string; stage: number } | null) => { displayedStage.current = stage; }, []);
   const [receiptIds, setReceiptIds] = useState<string[]>(() => initial?.receipt_ids ?? (initial?.state.lastOrderId ? [initial.state.lastOrderId] : []));
@@ -457,8 +458,11 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       }
       if ("review_id" in result.data) {
         // The review opens in the conversation: close the cart sheet and move focus to its heading.
-        setCartSheet(false);
-        setFocusReview(true);
+        // Wait for the closing sheet to release its focus trap, even on a fast review GET.
+        if (cartSheet && !isLarge) {
+          reviewAfterSheet.current = true;
+          setCartSheet(false);
+        } else setFocusReview(true);
         follow.current = true;
         setReviewId(result.data.review_id);
         return;
@@ -666,20 +670,20 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   );
 
   const greetingElement = (
-    <div key="greeting" className="mx-auto w-full max-w-[880px] px-4 pt-8 text-center sm:px-6 lg:pt-12">
-      <h2 className="font-display text-[2.1rem] leading-[1.05] sm:text-[2.75rem] xl:text-[3.4rem]">{greetingFor(name, meal)}<ChiliDecor /></h2>
+    <div key="greeting" className={cn("mx-auto w-full max-w-[880px] px-4 pt-5 text-center sm:px-6 lg:pt-10", !welcome && !turns.length && !reviewId && "mt-auto")}>
+      <h2 className="font-display text-[2rem] leading-[1.05] wrap-anywhere sm:text-[2.75rem] xl:text-[3.4rem]">{greetingFor(name, meal)}<ChiliDecor /></h2>
     </div>
   );
 
   const composerElement = (
-    <div key="composer" className={cn("w-full", opening ? "mx-auto max-w-[880px] px-4 pt-6 sm:px-6" : "border-t border-border bg-card px-4 pt-3 sm:px-6 pb-safe")}>
+    <div key="composer" className={cn("w-full shrink-0", opening ? "mx-auto max-w-[880px] px-4 pt-4 sm:px-6 sm:pt-6" : "genie-composer border-t border-border bg-card px-4 pt-3 sm:px-6 pb-safe")}>
       <form onSubmit={send} onFocus={onComposerFocus} onBlur={onComposerBlur}
         className={cn("mx-auto max-w-[880px] rounded-2xl border border-input bg-card transition-shadow focus-within:border-primary/70 focus-within:shadow-[0_0_0_3px_rgba(170,48,24,0.14)]",
           opening && "shadow-[0_6px_24px_rgba(67,14,50,0.08)]")}>
         {voiceDraft && (
           <p className="mx-3 mt-3 inline-flex items-center gap-2 rounded-full bg-peach px-3 py-1 text-sm font-semibold"><Mic aria-hidden="true" className="size-4" />Voice draft</p>
         )}
-        <div className="flex items-end gap-2 p-2 pl-4">
+        <div className="flex flex-wrap items-end gap-2 p-2 pl-4">
           <label htmlFor="genie-message" className="sr-only">Message Genie</label>
           <textarea id="genie-message" ref={composer} aria-describedby="discovery-privacy" value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -689,9 +693,9 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
                 if (!event.repeat) event.currentTarget.form?.requestSubmit();
               }
             }}
-            maxLength={2_000} rows={1} placeholder={opening ? "Tell Genie what you’re craving…" : "Message Genie…"}
-            className="max-h-40 min-h-11 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none select-text placeholder:text-muted-foreground [field-sizing:content]" />
-          <div className="flex shrink-0 items-center gap-1.5">
+            maxLength={2_000} rows={1} placeholder={opening ? "What are you craving?" : "Message Genie…"}
+            className="max-h-[min(10rem,20dvh)] min-h-11 min-w-36 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none select-text placeholder:text-muted-foreground [field-sizing:content]" />
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
             {voiceDraft && !busy && <Button type="button" variant="ghost" className="px-2 text-muted-foreground" onClick={() => {
                 setDraft(""); setVoiceDraft(null); setNotice(""); composer.current?.focus();
               }}><X aria-hidden="true" />Clear<span className="sr-only"> voice draft</span></Button>}
@@ -707,12 +711,12 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
         </div>
       </form>
       <div className={cn("mx-auto max-w-[880px] px-1", opening ? "mt-2 space-y-1 text-center" : "mt-1.5 text-[11px] leading-4")}>
-        <p role="status" className={cn("text-sm font-medium text-tomato-ink", opening ? "min-h-5" : "empty:mb-0 mb-1")}>
+        <p role="status" className="mb-1 text-sm font-medium text-tomato-ink empty:hidden">
           {notice || (queued ? "Sending your message after the suggestions load…" : busy || running ? "Working on it…" :
             !cartSheet && !menuFor && !(panelShown && isLarge) ? cartNotice : "")}
         </p>
-        <p id="discovery-privacy" className={cn("text-muted-foreground", opening ? "text-[11px] leading-4 sm:text-xs" : "inline")}>Chat text may be sent to Google Gemini, or Groq as a backup, to understand your request. Recognized personal details are removed first.</p>
-        {voice && !opening && " "}{voice && <p id="voice-privacy" className={cn("text-muted-foreground", opening ? "text-[11px] leading-4 sm:text-xs" : "inline")}>Voice recordings are sent to Sarvam to turn them into text. You can edit the text before sending; a voice message never approves an order.</p>}
+        <p id="discovery-privacy" className={cn("text-muted-foreground", opening ? "text-xs leading-4" : "inline")}>Chat text may be sent to Google Gemini or Groq after recognized personal details are removed.</p>
+        {voice && !opening && " "}{voice && <p id="voice-privacy" className={cn("text-muted-foreground", opening ? "text-xs leading-4" : "inline")}>Voice recordings are sent to Sarvam for transcription. Edit before sending. Voice cannot approve orders.</p>}
       </div>
     </div>
   );
@@ -736,13 +740,13 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
   );
 
   const threadElement = opening ? (
-    <div key="thread" className="mx-auto w-full max-w-[1080px] space-y-8 px-4 pt-5 pb-10 sm:px-6">
-      <ul aria-label="Suggestions" className="flex flex-wrap justify-center gap-3">
+    <div key="thread" className={cn("mx-auto w-full max-w-[1080px] space-y-4 px-4 pt-4 pb-10 sm:space-y-6 sm:px-6", !welcome && !turns.length && !reviewId && "mb-auto")}>
+      <ul aria-label="Suggestions" className="flex flex-wrap justify-center gap-2 sm:gap-3">
         {suggestions(profile, memory).map((prompt) => {
           const Icon = prompt.icon;
           return (
             <li key={prompt.label}>
-              <Button variant="outline" className="h-12 rounded-2xl px-5 text-base font-medium" onClick={() => { setDraft(prompt.text); composer.current?.focus(); }}>
+              <Button variant="outline" className="gap-1 rounded-2xl px-2 text-sm font-medium sm:h-12 sm:gap-2 sm:px-5 sm:text-base" onClick={() => { setDraft(prompt.text); composer.current?.focus(); }}>
                 <Icon aria-hidden="true" className={cn("size-5", prompt.icon === Flame ? "text-tomato" : prompt.icon === Leaf ? "text-success" : "")} />{prompt.label}
               </Button>
             </li>
@@ -763,7 +767,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       {replaceBanner}
     </div>
   ) : (
-    <div key="thread" ref={thread} onScroll={onThreadScroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div key="thread" role="region" aria-label="Conversation" ref={thread} onScroll={onThreadScroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="mx-auto w-full max-w-[880px] space-y-7 px-4 pt-5 pb-6 sm:px-6">
         {hasEarlier && (
           <div className="flex justify-center">
@@ -790,18 +794,18 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       </aside>
       <div className="flex min-w-0 flex-1">
         <div className="relative flex min-w-0 flex-1 flex-col">
-          <header className="shrink-0 bg-card">
+          <header className="genie-header shrink-0 bg-card">
             <h1 className="sr-only">Genie</h1>
-            <div className="flex h-16 items-center justify-between gap-2 border-b border-border px-2 sm:px-4 xl:hidden">
+            <div className="genie-toolbar flex h-16 items-center justify-between gap-2 border-b border-border px-2 sm:px-4 xl:hidden">
               <Button ref={navTrigger} variant="ghost" size="icon" className="size-12" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu aria-hidden="true" className="size-7" /></Button>
               <Link href="/genie" className="inline-flex min-h-11 items-center rounded-lg" aria-label="Twiggy Genie, Genie home"><Wordmark markClassName="size-9" className="[&>span:last-child]:text-[1.35rem]" /></Link>
               <div className="relative flex justify-end">
                 {cartButton(true)}
                 {/* Outside the button so its visible text stays part of its accessible name. */}
-                {populated && <span aria-hidden="true" className="pointer-events-none absolute top-1 left-7 grid min-w-5 place-items-center rounded-full bg-tomato px-1 text-xs font-bold text-white">{count}</span>}
+                {populated && <span aria-hidden="true" className="pointer-events-none absolute top-1 left-7 grid min-w-5 place-items-center rounded-full bg-tomato-ink px-1 text-xs font-bold text-white">{count}</span>}
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-6 xl:min-h-[76px]">
+            <div className="genie-restrictions flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 sm:px-6 xl:min-h-[76px]">
               <ConstraintChips profile={profile} detail={detail} />
               <div className={cn("hidden shrink-0 xl:block", panelShown && isLarge && "xl:hidden")}>{cartButton(false)}</div>
             </div>
@@ -839,7 +843,13 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
       {!isLarge && (
         <Sheet open={cartSheet} onOpenChange={setCartSheet}>
           <SheetContent side={isMedium ? "right" : "bottom"} showCloseButton={false}
-            onCloseAutoFocus={(event) => { event.preventDefault(); if (!focusReview) focusCartTrigger(); }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (reviewAfterSheet.current) {
+                reviewAfterSheet.current = false;
+                setFocusReview(true);
+              } else focusCartTrigger();
+            }}
             className={cn("gap-0 overflow-y-auto bg-card", isMedium ? "w-[420px] max-w-[92vw] px-6 py-7" : "px-4 pt-3 pb-6 pb-safe")}>
             {!isMedium && <div aria-hidden="true" className="mx-auto mb-4 h-1.5 w-12 shrink-0 rounded-full bg-border" />}
             <SheetTitle className="sr-only">Your cart</SheetTitle>

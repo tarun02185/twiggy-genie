@@ -48,37 +48,47 @@ export function ListenButton({ conversationId, turnId }: { conversationId: strin
     setPhase("loading");
     const request = new AbortController();
     abort.current = request;
+    const owner = me.current;
+    // Loading speech is also cancellable when the mic or a different reply takes over.
+    const loading = { owner, stop: () => { request.abort(); setPhase("idle"); } };
+    playing = loading;
     try {
       const response = await sessionFetch("/api/voice/speak", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
         body: JSON.stringify({ conversation_id: conversationId, turn_id: turnId }),
       });
       const result = await response.json() as Result;
+      if (request.signal.aborted) return;
       if (!response.ok || !result.data) { setNotice(result.error?.message ?? "Couldn't read this reply aloud."); setPhase("idle"); return; }
       setCaption(result.data.display);
       const bytes = Uint8Array.from(atob(result.data.audio), (char) => char.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: result.data.mime }));
       const audio = new Audio(url);
-      const owner = me.current;
       const finish = () => {
+        if (!audio.hasAttribute("src")) return;
+        audio.onended = audio.onerror = null;
         audio.pause();
         audio.removeAttribute("src");
         URL.revokeObjectURL(url);
         if (playing?.owner === owner) playing = null;
         setPhase("idle");
       };
-      stopPlayback();
       playing = { owner, stop: finish };
       audio.onended = finish;
       audio.onerror = finish;
       setPhase("playing");
       await audio.play().catch(() => {
+        if (!audio.hasAttribute("src")) return;
         finish();
         setNotice("Playback was blocked. Tap Listen to play.");
       });
     } catch {
-      if (!request.signal.aborted) setNotice("Couldn't read this reply aloud.");
+      if (request.signal.aborted) return;
+      setNotice("Couldn't read this reply aloud.");
       setPhase("idle");
+    } finally {
+      if (abort.current === request) abort.current = null;
+      if (playing === loading) playing = null;
     }
   }
 

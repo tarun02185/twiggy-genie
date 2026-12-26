@@ -23,7 +23,7 @@ export function ToolSummary({ turn, label }: { turn: PublicTurn; label?: string 
       <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl bg-stone px-3 text-foreground hover:bg-[#ece4de] [&::-webkit-details-marker]:hidden">
         {running ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
           : failed ? <TriangleAlert aria-hidden="true" className="size-4 text-warning" /> : <Check aria-hidden="true" className="size-4 text-success" />}
-        <span className="sr-only">{label ?? "Tool activity"}: </span>
+        {!label && <span className="sr-only">Tool activity: </span>}
         {label ? <span>{label}</span> : <>
           <code className="font-sans">{last.name}</code>
           {last.phase === "end" && <span className="text-muted-foreground tabular-nums">· {last.elapsed_ms ?? 0} ms</span>}
@@ -68,7 +68,7 @@ export function Message({ turn, latest, listActive, swapping, actions, onAction,
   const carousel = offers.length > 0 && (
     <OfferCarousel offers={offers} list={turn.result?.list} reasons={turn.result?.reasons} latest={listActive} actions={actions}
       swapping={swapping && turn.result?.list?.kind === "replacements"} heading={hero ? "hero" : "list"}
-      aside={<>{hero && <ToolSummary turn={turn} />}{listen}</>} intro={hero ? text : undefined} />
+      aside={<>{hero && <ToolSummary turn={turn} label="Tool activity" />}{listen}</>} intro={hero ? text : undefined} />
   );
 
   if (hero) {

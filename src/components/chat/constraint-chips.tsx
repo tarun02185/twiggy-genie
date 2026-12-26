@@ -6,7 +6,7 @@ import { cn } from "cn";
 import type { ConversationDetail } from "../../contracts/chat";
 import type { Allergen, City, Diet } from "../../contracts/identity";
 import { rupees } from "../../lib/format";
-import { medium, useMediaQuery } from "../../lib/use-media-query";
+import { useMediaQuery } from "../../lib/use-media-query";
 
 export type WorkspaceProfile = { city: City; diet: Diet; allergens: Allergen[]; budget: number | null };
 type Origin = "profile" | "this chat" | "raised in chat" | "preference" | "allergy to confirm";
@@ -47,7 +47,7 @@ const iconTone = (chip: Chip) => chip.icon === Ban ? "text-danger" : chip.icon =
  * so it can be scrolled from the keyboard).
  */
 export function ConstraintChips({ profile, detail, className }: { profile: WorkspaceProfile; detail: ConversationDetail | null; className?: string }) {
-  const isMedium = useMediaQuery(medium, true);
+  const wraps = useMediaQuery("(min-width: 768px) and (min-height: 501px)", true);
   const chips = chipsFor(profile, detail);
   const caution = detail?.state.caution;
   return (
@@ -57,7 +57,7 @@ export function ConstraintChips({ profile, detail, className }: { profile: Works
       </p>
       {(chips.length > 0 || caution) && <span aria-hidden="true" className="h-6 w-px shrink-0 bg-border" />}
       {(chips.length > 0 || caution) && (
-        <ul aria-label="Active restrictions and preferences" tabIndex={isMedium ? undefined : 0}
+        <ul aria-label="Active restrictions and preferences" tabIndex={wraps ? undefined : 0}
           className="scrollbar-none -my-1 flex min-w-0 items-center gap-2 py-1 max-md:-mr-4 max-md:overflow-x-auto max-md:pr-4 md:flex-wrap">
           {chips.map((chip) => {
             const Icon = chip.icon;

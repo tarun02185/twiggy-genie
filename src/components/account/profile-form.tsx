@@ -17,7 +17,7 @@ function Choice({ type, name, checked, onChange, children, tile = false }: {
     <label className={"relative flex cursor-pointer items-center gap-2.5 border bg-card font-medium text-foreground transition-colors select-none "
       + "has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/35 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 hover:border-primary/70 "
       + (checked ? "border-tomato-ink bg-peach " : "border-input ")
-      + (tile ? "min-h-14 rounded-xl px-4 text-base" : "min-h-11 rounded-xl px-4 text-[15px]")}>
+      + (tile ? "min-h-14 rounded-xl px-2 text-[15px] max-sm:gap-1 sm:px-4 sm:text-base" : "min-h-11 rounded-xl px-4 text-[15px]")}>
       <input type={type} name={name} checked={checked} required={type === "radio"} onChange={(event) => onChange(event.target.checked)}
         className="absolute inset-0 size-full cursor-pointer appearance-none rounded-xl opacity-0" />
       {children}

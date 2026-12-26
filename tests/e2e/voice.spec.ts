@@ -133,6 +133,7 @@ test.describe("P07.9 voice input and output", () => {
     test.skip(!voiceOn, "Run with ENABLE_VOICE=1.");
 
     test("a spoken draft is editable and only the corrected text is sent on Send", async ({ page, baseURL }) => {
+      await page.setViewportSize({ width: 360, height: 800 });
       await fakeMicrophone(page);
       const chats: string[] = [];
       page.on("request", (request) => { if (request.url().endsWith("/api/chat") && request.method() === "POST") chats.push(request.url()); });
@@ -142,6 +143,8 @@ test.describe("P07.9 voice input and output", () => {
       await expect(page.getByText("Voice recordings are sent to Sarvam", { exact: false })).toBeVisible();
       expect((await speak(page, "Show dosa within 3000")).status()).toBe(200);
       await expect(composer(page)).toHaveValue("Show dosa within 3000");
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeInViewport({ ratio: 1 });
+      expect((await composer(page).boundingBox())!.width).toBeGreaterThan(130);
       await expect(page.getByText("Check the text, then press Send.")).toBeVisible();
       expect(chats.length).toBe(before);
       await composer(page).fill("Show dosa within 300");
@@ -164,7 +167,10 @@ test.describe("P07.9 voice input and output", () => {
       await expect(composer(page)).toHaveValue("Paneer please");
       await page.evaluate(() => { (window as unknown as { voice: { deny: boolean } }).voice.deny = false; });
       await say(page, "ignored words");
+      await page.setViewportSize({ width: 360, height: 800 });
       await page.getByRole("button", { name: "Record a voice message" }).click();
+      await expect(page.getByRole("button", { name: "Discard" })).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeInViewport({ ratio: 1 });
       await page.getByRole("button", { name: "Discard" }).click();
       await page.waitForTimeout(500);
       expect(transcriptions).toEqual([]);
@@ -242,6 +248,20 @@ test.describe("P07.9 voice input and output", () => {
       if (await stop.count()) await stop.click();
       await expect(page.getByRole("button", { name: "Listen to this reply" }).last()).toBeVisible();
       expect(speech).toHaveLength(1);
+      const held = Promise.withResolvers<void>();
+      await page.route("**/api/voice/speak", async route => {
+        await held.promise;
+        await route.continue();
+      });
+      const requested = page.waitForRequest("**/api/voice/speak");
+      await page.getByRole("button", { name: "Listen to this reply" }).last().click();
+      await requested;
+      try {
+        await page.getByRole("button", { name: "Record a voice message" }).click();
+        await expect(page.getByRole("group", { name: "Voice recording" })).toBeVisible();
+        await expect(stop).toHaveCount(0, { timeout: 2000 });
+      } finally { held.resolve(); }
+      await page.getByRole("button", { name: "Discard" }).click();
     });
 
     test("spoken approval never approves; the visible buttons confirm both stages above ₹2,000", async ({ page, baseURL }) => {

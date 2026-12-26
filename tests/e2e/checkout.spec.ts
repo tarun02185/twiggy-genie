@@ -284,6 +284,7 @@ test.describe("checkout over Browser and independent MCP", () => {
     await refresh.click();
     await expect(cartLine(page, "1 × Review Dosa")).toBeVisible();
     await panel.getByRole("button", { name: "Review order" }).click();
+    await expect(page.getByRole("dialog", { name: "Your cart" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Review order" })).toBeFocused();
     await expect(page.getByRole("button", { name: "Approve ₹100" })).toBeEnabled();
     const id = new URL(page.url()).pathname.split("/").at(-1);

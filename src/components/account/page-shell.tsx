@@ -28,8 +28,8 @@ export function PageShell({ title, subtitle, back, action, children, width = "de
               </Link>
             )}
           </div>
-          <Link href="/genie" className="inline-flex min-h-11 items-center rounded-lg"><Wordmark markClassName="size-8" className="[&>span:last-child]:text-lg" /></Link>
-          <div className="flex min-w-0 items-center justify-end">{action}</div>
+          <Link href="/genie" className="inline-flex min-h-11 items-center rounded-lg"><Wordmark markClassName="size-8" className="max-[390px]:gap-1 [&>span:last-child]:text-base sm:[&>span:last-child]:text-lg" /></Link>
+          <div className="flex min-w-0 items-center justify-end max-[420px]:[&_button]:px-1 max-[420px]:[&_svg]:hidden">{action}</div>
         </div>
       </header>
       <main className={cn("mx-auto w-full px-4 pt-6 pb-16 sm:px-6", width === "narrow" ? "max-w-[640px]" : "max-w-[880px]")}>

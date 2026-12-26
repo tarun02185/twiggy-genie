@@ -199,16 +199,16 @@ export function VoiceInput({ disabled, ensureRoom, onStart, onDraft, onNotice }:
         <span role="status" className="inline-flex items-center gap-2 text-sm font-semibold text-tomato-ink tabular-nums">
           <span aria-hidden="true" className="size-2.5 animate-pulse rounded-full bg-tomato" />Listening… {seconds}s / 20s
         </span>
-        <Button type="button" size="sm" variant="outline" className="rounded-full" onClick={stop}><Square aria-hidden="true" className="fill-current" /> Stop</Button>
-        <Button type="button" size="sm" variant="ghost" className="rounded-full" onClick={discard}><Trash2 aria-hidden="true" /> Discard</Button>
+        <Button type="button" variant="outline" className="rounded-full" onClick={stop}><Square aria-hidden="true" className="fill-current" /> Stop</Button>
+        <Button type="button" variant="ghost" className="rounded-full" onClick={discard}><Trash2 aria-hidden="true" /> Discard</Button>
       </div>
     );
   }
   return (
     <div className="flex flex-wrap items-center gap-1">
       {phase === "sending" && <span role="status" className="text-sm text-muted-foreground">Transcribing…</span>}
-      {phase === "sending" && <Button type="button" size="sm" variant="ghost" className="rounded-full" onClick={discard}><Trash2 aria-hidden="true" /> Discard</Button>}
-      {offerBrowser && phase === "idle" && <Button type="button" size="sm" variant="outline" className="rounded-full" onClick={() => void browserSpeech()}>Try browser speech</Button>}
+      {phase === "sending" && <Button type="button" variant="ghost" className="rounded-full" onClick={discard}><Trash2 aria-hidden="true" /> Discard</Button>}
+      {offerBrowser && phase === "idle" && <Button type="button" variant="outline" className="rounded-full" onClick={() => void browserSpeech()}>Try browser speech</Button>}
       <Button type="button" size="icon" variant="ghost" className="rounded-full text-foreground" aria-label="Record a voice message" aria-describedby="voice-privacy"
         disabled={disabled || phase !== "idle"} onClick={() => void start()}><Mic aria-hidden="true" className="size-5" /></Button>
     </div>
