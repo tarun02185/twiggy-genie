@@ -1,4 +1,5 @@
 import { asc, getTableColumns, sql, type SQL } from "drizzle-orm";
+import { lockCatalogueForImport } from "../../src/commerce/catalogue";
 import type { Database } from "../../src/db/client";
 import { dishes, restaurants } from "../../src/db/schema";
 import { digestCatalogue, type loadCatalogue } from "./input";
@@ -40,6 +41,7 @@ export async function seedCatalogue(db: Database, source: Awaited<ReturnType<typ
   const { id: dishId, ...dishFields } = getTableColumns(dishes);
 
   return db.transaction(async (transaction) => {
+    await lockCatalogueForImport(transaction);
     await transaction.insert(restaurants).values(restaurantRows).onConflictDoUpdate({
       target: restaurantId,
       set: excludedColumns(restaurantFields),

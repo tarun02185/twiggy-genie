@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cartTools } from "../../../src/contracts/cart";
+import { cityDishes, lockCatalogueForImport } from "../../../src/commerce/catalogue";
 import { mutateCart, viewCart } from "../../../src/commerce/cart";
 import { decideReview, genieReviewId, placeOrder, previewOrder, readReview } from "../../../src/commerce/checkout";
 import { createDatabase } from "../../../src/db/client";
@@ -82,6 +83,24 @@ describe.skipIf(!testDatabaseUrl)("T06 and T07 checkout through all three author
     ownerIds.push(principal.ownerId);
     return principal;
   }
+
+  it("validates the locked menu with read-only catalogue access and excludes imports until commit", async () => {
+    const { db } = connection;
+    const principal = await evalIdentity();
+    const [profile] = await db.select().from(profiles).where(eq(profiles.id, principal.ownerId));
+    await db.transaction(async (tx) => {
+      const menu = await cityDishes(tx, profile, undefined, true, true);
+      expect(menu.rows.some((row) => row.id === dishId)).toBe(true);
+      await expect(db.transaction(async (writer) => {
+        await writer.execute(sql`set local lock_timeout = '100ms'`);
+        await lockCatalogueForImport(writer);
+      })).rejects.toMatchObject({ cause: { code: "55P03" } });
+    }, { accessMode: "read only" });
+    await db.transaction(async (writer) => {
+      await writer.execute(sql`set local lock_timeout = '1s'`);
+      await lockCatalogueForImport(writer);
+    });
+  });
 
   async function count(ownerId: string) {
     return connection.db.$count(orders, eq(orders.ownerId, ownerId));

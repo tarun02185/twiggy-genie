@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { dishSchema, type Restaurant } from "../contracts/discovery";
 import type { Database } from "../db/client";
 import { dishes, profiles, restaurants } from "../db/schema";
@@ -8,14 +8,19 @@ export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type Profile = typeof profiles.$inferSelect;
 export const readOnly = { accessMode: "read only", isolationLevel: "repeatable read" } as const;
 
-export async function cityRestaurants(tx: Transaction, city: Profile["city"], lock = false) {
-  const query = tx.select({
+// Runtime has SELECT only on the menu. Coordinate with the sole catalogue
+// writer across both tables, including new shops that affect the city centroid.
+const catalogueKey = sql`hashtext('twiggy.catalogue')`;
+export async function lockCatalogueForImport(tx: Transaction) {
+  await tx.execute(sql`select pg_advisory_xact_lock(${catalogueKey})`);
+}
+
+export async function cityRestaurants(tx: Transaction, city: Profile["city"]) {
+  return tx.select({
     restaurant_id: restaurants.id, name: restaurants.name, city: restaurants.city, cuisine: restaurants.cuisine,
     rating: restaurants.rating, is_open: restaurants.isOpen, price_band: restaurants.priceBand,
     lat: restaurants.lat, lng: restaurants.lng,
   }).from(restaurants).where(eq(restaurants.city, city)).orderBy(restaurants.id);
-  // The city centroid can depend on every shop. Only writes need a stable origin.
-  return lock ? query.for("share") : query;
 }
 
 export function cityOrigin(profile: Profile, shops: Awaited<ReturnType<typeof cityRestaurants>>) {
@@ -27,7 +32,8 @@ export function cityOrigin(profile: Profile, shops: Awaited<ReturnType<typeof ci
 }
 
 export async function cityDishes(tx: Transaction, profile: Profile, restaurantId?: string, includeClosed = false, lock = false) {
-  const shops = await cityRestaurants(tx, profile.city, lock);
+  if (lock) await tx.execute(sql`select pg_advisory_xact_lock_shared(${catalogueKey})`);
+  const shops = await cityRestaurants(tx, profile.city);
   const origin = cityOrigin(profile, shops);
   const restaurants = new Map<string, { restaurant: Restaurant; travel: number }>();
   for (const { lat, lng, ...restaurant } of shops) {
@@ -37,7 +43,7 @@ export async function cityDishes(tx: Transaction, profile: Profile, restaurantId
   }
   const ids = [...restaurants].filter(([, row]) => includeClosed || row.restaurant.is_open).map(([id]) => id);
   const query = tx.select().from(dishes).where(inArray(dishes.restaurantId, ids));
-  const rows = ids.length ? await (lock ? query.orderBy(dishes.id).for("share") : query) : [];
+  const rows = ids.length ? await (lock ? query.orderBy(dishes.id) : query) : [];
   return { restaurants, rows };
 }
 
