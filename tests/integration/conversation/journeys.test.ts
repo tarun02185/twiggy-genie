@@ -186,4 +186,19 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     const more = await owner.send("add two more");
     expect(more.last.result?.cart?.items[0].quantity).toBe(4);
   });
+
+  // P09-R8: a named cuisine is not a dish name. Its restaurants' dishes are the matches.
+  it("finds a named cuisine such as seafood or street food, still applying every restriction", async ({ skip }) => {
+    if (!seeded) skip();
+    const coastal = await http.web({ city: "Chennai", diet: "nonveg", allergens: ["shellfish"], budget: null });
+    const seafood = await coastal.send("show me seafood");
+    const offers = seafood.last.result!.offers;
+    expect(offers.length).toBeGreaterThan(0);
+    expect(offers.every((offer) => offer.restaurant.cuisine === "Seafood" && !offer.best.allergens.includes("shellfish"))).toBe(true);
+    expect(seafood.last.assistant_text).toMatch(/for seafood that fit no shellfish/);
+    const city = await http.web({ city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: null });
+    const street = await city.send("show me street food");
+    expect(street.last.result!.offers.length).toBeGreaterThan(0);
+    expect(street.last.result!.offers.every((offer) => offer.restaurant.cuisine === "Street Food" && offer.best.veg_type === "veg" && !offer.best.allergens.includes("peanut"))).toBe(true);
+  });
 });

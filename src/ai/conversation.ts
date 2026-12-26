@@ -1722,8 +1722,9 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // Personalized dish lists are saved as one ranked batch of up to 25 and revealed 10, 10, then 5.
     const batched = personal && group === "dish";
     const result = await call("search_restaurants", { filters, prefer, limit: batched ? batchSize : pageSize, group });
+    // P09-R8: a named cuisine ("seafood", "street food", "desserts") also matches the restaurant cuisine.
     const named = result.matches.filter(o => (!food?.restaurant || normalizedName(o.restaurant.name) === normalizedName(food.restaurant))
-      && (!dishWords || namedMatch(o.best.name, dishWords)));
+      && (!dishWords || namedMatch(o.best.name, dishWords) || namedMatch(o.restaurant.cuisine, dishWords)));
     const scoped = named.filter((offer) => !excluded(offer, exclude));
     // Restaurant results: prefer dishes named after the food. Dish results already put name matches first.
     const byName = query && !food?.restaurant && group === "restaurant" ? scoped.filter((o) => namedMatch(o.best.name, query)) : [];
@@ -1739,7 +1740,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         const loose: Filters = { ...reads(), query };
         for (const key of relaxable) delete loose[key];
         const wider = await call("search_restaurants", { filters: loose, prefer, limit: 3 });
-        const near = wider.matches.filter(o => !dishWords || namedMatch(o.best.name, dishWords));
+        const near = wider.matches.filter(o => !dishWords || namedMatch(o.best.name, dishWords) || namedMatch(o.restaurant.cuisine, dishWords));
         if (near.length) {
           const cheapest = [...near].sort((a, b) => a.best.price - b.best.price)[0];
           const fastest = [...near].sort((a, b) => a.best.eta - b.best.eta)[0];
