@@ -110,6 +110,20 @@ describe("P07.8 bounded tracking stream", () => {
     expect(stream.frames[0]).toMatch(/^event: verified\n/);
   });
 
+  it("keeps the original cancellation check when a timer wakes one millisecond early", async () => {
+    let now = at(19);
+    const reads: number[] = [];
+    const result = await streamOrder(snap("ACCEPTED"), null, {
+      now: () => now,
+      sleep: async (ms) => { now += now === at(19) ? ms - 1 : ms; },
+      read: async () => { reads.push(now); return snap("CANCELLED"); },
+      send: () => {},
+      signal: new AbortController().signal,
+    });
+    expect(result).toBe("terminal");
+    expect(reads).toEqual([at(24)]);
+  });
+
   it("catches a cancellation made through another client within five seconds", async () => {
     const stream = simulate(16, { cancelAt: 20 });
     await expect(stream.run).resolves.toBe("terminal");

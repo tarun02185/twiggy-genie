@@ -100,8 +100,9 @@ export async function streamOrder(initial: Snapshot, lastEventId: string | null,
   };
 
   emit(current);
+  // A heartbeat or an early timer wake must not postpone a scheduled read.
+  let due = nextCheck(current, now());
   while (!terminal(current.status)) {
-    const due = nextCheck(current, now());
     const wake = Math.min(due, quiet + HEARTBEAT_MS, deadline);
     await sleep(wake - now(), deps.signal);
     if (deps.signal.aborted) return "closed";
@@ -119,6 +120,7 @@ export async function streamOrder(initial: Snapshot, lastEventId: string | null,
         if (next.status !== current.status || next.cancellable !== current.cancellable) emit(next);
         current = next;
       }
+      due = nextCheck(current, now());
     }
     if (now() >= deadline) return terminal(current.status) ? end("terminal") : end("window");
     if (now() - quiet >= HEARTBEAT_MS) {
