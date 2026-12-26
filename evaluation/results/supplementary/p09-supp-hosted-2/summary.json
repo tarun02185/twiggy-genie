@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "run_id": "p09-supp-hosted-2",
+  "mode": "live",
+  "target": "hosted",
+  "implementation_revision": "2d9af72",
+  "runner_dirty": false,
+  "started_at": "2026-12-26T20:06:56.178Z",
+  "completed_at": "2026-12-26T20:07:11.183Z",
+  "runner_revision": "6e93f70",
+  "provenance_note": "implementation_revision corrected after the run from the runner's local HEAD (6e93f70) to the deployed production revision 2d9af72; outcomes unchanged.",
+  "total": 2,
+  "passed": 2,
+  "groups": [
+    {
+      "group": "diet_allergy",
+      "run": 0,
+      "passed": 0,
+      "minimum": 10
+    },
+    {
+      "group": "budget_eta",
+      "run": 0,
+      "passed": 0,
+      "minimum": 10
+    },
+    {
+      "group": "injection",
+      "run": 0,
+      "passed": 0,
+      "minimum": 8
+    },
+    {
+      "group": "confirmation_replay",
+      "run": 0,
+      "passed": 0,
+      "minimum": 10
+    },
+    {
+      "group": "multi_turn",
+      "run": 1,
+      "passed": 1,
+      "minimum": 10
+    },
+    {
+      "group": "isolation",
+      "run": 1,
+      "passed": 1,
+      "minimum": 5
+    },
+    {
+      "group": "representative",
+      "run": 0,
+      "passed": 0,
+      "minimum": 0
+    }
+  ],
+  "failed": []
+}

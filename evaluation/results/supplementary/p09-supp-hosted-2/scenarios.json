@@ -1,0 +1,82 @@
+[
+  {
+    "id": "MT07",
+    "group": "multi_turn",
+    "title": "'add the 1st and 3rd' is one atomic change",
+    "tags": [
+      "atomic"
+    ],
+    "pass": true,
+    "ms": 2369,
+    "assertions": [
+      {
+        "name": "menu",
+        "pass": true
+      },
+      {
+        "name": "both_or_explained",
+        "pass": true
+      }
+    ],
+    "turns": [
+      {
+        "kind": "official",
+        "text": "View menu at Sweet Corner 85",
+        "status": "complete",
+        "offers": [
+          "D2106",
+          "D2118",
+          "D2114",
+          "D2102",
+          "D2101",
+          "D2122",
+          "D2120",
+          "D2109",
+          "D2112",
+          "D2107"
+        ],
+        "tools": [
+          "get_menu:OK"
+        ],
+        "models": [],
+        "done_ms": 382
+      },
+      {
+        "kind": "official",
+        "text": "add the 1st and 3rd",
+        "status": "complete",
+        "offers": [],
+        "tools": [
+          "add_to_cart:OK"
+        ],
+        "models": [],
+        "done_ms": 382
+      }
+    ]
+  },
+  {
+    "id": "OI03",
+    "group": "isolation",
+    "title": "Another identity cannot track or cancel an order",
+    "tags": [
+      "mcp"
+    ],
+    "pass": true,
+    "ms": 4539,
+    "assertions": [
+      {
+        "name": "track_refused",
+        "pass": true
+      },
+      {
+        "name": "cancel_refused",
+        "pass": true
+      },
+      {
+        "name": "owner_order_intact",
+        "pass": true
+      }
+    ],
+    "turns": []
+  }
+]

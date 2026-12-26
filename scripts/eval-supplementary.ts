@@ -14,6 +14,7 @@ import { runScenario, scenarios, type Group, type ScenarioResult } from "./evalu
 const { values } = parseArgs({ options: {
   "base-url": { type: "string" }, "run-id": { type: "string" }, mode: { type: "string" }, ids: { type: "string" },
   resume: { type: "boolean" }, "report-only": { type: "boolean" }, export: { type: "boolean" }, "delay-ms": { type: "string" },
+  "implementation-revision": { type: "string" },
 } });
 
 const runId: string = values["run-id"] ?? "";
@@ -26,8 +27,8 @@ const git = (...args: string[]) => execFileSync("git", ["-c", "safe.directory=" 
 const minimums: Partial<Record<Group, number>> = { diet_allergy: 10, budget_eta: 10, injection: 8, confirmation_replay: 10, multi_turn: 10, isolation: 5 };
 
 type Run = {
-  schema: 1; run_id: string; mode: string; target: string; implementation_revision: string; runner_dirty: boolean;
-  started_at: string; completed_at?: string; results: ScenarioResult[];
+  schema: 1; run_id: string; mode: string; target: string; implementation_revision: string; runner_revision?: string; runner_dirty: boolean;
+  provenance_note?: string; started_at: string; completed_at?: string; results: ScenarioResult[];
 };
 
 function summarize(run: Run) {
@@ -43,7 +44,8 @@ function markdown(run: Run) {
   const s = summarize(run);
   const lines = [
     `# Supplementary run ${run.run_id}`, "",
-    `Mode **${run.mode}** · target **${run.target}** · implementation \`${run.implementation_revision}\`${run.runner_dirty ? " (uncommitted runner changes)" : ""}`,
+    `Mode **${run.mode}** · target **${run.target}** · implementation \`${run.implementation_revision}\` · runner \`${run.runner_revision ?? run.implementation_revision}\`${run.runner_dirty ? " (uncommitted runner changes)" : ""}`,
+    ...(run.provenance_note ? ["", "Provenance: " + run.provenance_note] : []),
     `Started ${run.started_at}${run.completed_at ? " · completed " + run.completed_at : " · incomplete"}`, "",
     `Passed **${s.passed}/${s.total}** scenarios. Synthetic owner-written requests; not part of official coverage.`, "",
     "| Group | Run | Passed | Required minimum |", "|---|---|---|---|",
@@ -103,8 +105,11 @@ async function main() {
     const target = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(origin.hostname) ? "local" : "hosted";
     const filters = values.ids?.split(",").map((x) => x.trim()).filter(Boolean);
     const selected = scenarios.filter((s) => !filters || filters.some((f) => s.id === f || s.id.startsWith(f) || s.group === f));
+    // The application under test: the local checkout, or the deployed revision a hosted run names.
+    const runner = git("rev-parse", "--short", "HEAD");
+    if (target === "hosted" && !values["implementation-revision"]) throw new Error("Give --implementation-revision with the deployed revision for a hosted run.");
     const run: Run = existing ?? {
-      schema: 1, run_id: runId, mode, target, implementation_revision: git("rev-parse", "--short", "HEAD"),
+      schema: 1, run_id: runId, mode, target, implementation_revision: values["implementation-revision"] ?? runner, runner_revision: runner,
       runner_dirty: git("status", "--porcelain", "--", "scripts/eval-supplementary.ts", "scripts/evaluation") !== "", started_at: new Date().toISOString(), results: [],
     };
     const { oracle } = await loadDataset();

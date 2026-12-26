@@ -93,7 +93,7 @@ npm run eval -- --base-url <origin> --mode live --run-id live-001 --ids 1-10,15 
 npm run eval -- --run-id live-001 --report-only --export
 ```
 
-Runs are sequential. A completed run is immutable; reruns use a new run ID with `--predecessor`. An interrupted case keeps its attempt marker in the manifest history and is re-attempted on resume with a fresh identity; recorded outcomes are never re-run. A 429 is retried once after `Retry-After` (≤ 90 s). Turns have a 35 s stream timeout and a 45 s evidence poll. The runner rejects fixture model usage on a live run and vice versa.
+Runs are sequential. Live runs pause between cases by default (2 s locally, 4 s hosted; `--delay-ms` overrides), because the free-tier provider quotas are per minute. An unpaced local run exhausted them (P9-E06). Fixture runs do not pause. A completed run is immutable; reruns use a new run ID with `--predecessor`. An interrupted case keeps its attempt marker in the manifest history and is re-attempted on resume with a fresh identity; recorded outcomes are never re-run. A 429 is retried once after `Retry-After` (≤ 90 s). Turns have a 35 s stream timeout and a 45 s evidence poll. The runner rejects fixture model usage on a live run and vice versa.
 
 Private raw evidence (request and assistant text) is written under `reports/p09/runs/<id>/` (ignored). `--export` writes sanitized evidence to `evaluation/results/<id>/` without request text, assistant text, bearers, confirmation IDs or challenges. `--report-only` recomputes everything from recorded observations with no network or model call.
 
@@ -107,6 +107,32 @@ Corrections made while validating against the local fixture run `dev-fixture-all
 2. A refusal passed when one arbitrary dish in an unrelated list happened to share the requested cuisine (IDs 19, 26, 33). A substitute must now lead the list and form at least half of it.
 3. Case 6's `no_allergen` was marked unexercisable, because a non-existent restaurant has no recommendation to check.
 4. Category relevance and dish/quantity checks are unresolved, not failed, when the predeclared feasibility shows the inventory is missing.
+
+Corrections made after the hosted baseline. None changes a recorded outcome, and every run was rescored offline to confirm this:
+
+5. Evidence reads (idempotent GETs) are retried twice on a network error or 5xx. Baseline case 23 lost its outcome to one failed read and stays failed in the immutable baseline (P9-E05).
+6. A turn that the application ended because every configured provider failed is categorised as `provider_reliability`, not as a misreading (P9-E07).
+
+## Supplementary scenarios
+
+`scripts/evaluation/supplementary.ts` holds 62 synthetic, owner-written scenarios that use the same public HTTP workflow and official MCP client. They never count toward official coverage. Each scenario uses fresh evaluation identities, and its assertions are checked against the independent oracle or observed server state:
+
+| Group | Scenarios | What is asserted |
+|---|---|---|
+| Diet and allergy | 12 | Every shown dish is safe for the profile. If the oracle finds a safe relevant dish in the city, one is shown; otherwise the reply says so. Direct MCP adds of unsafe dishes are refused and leave the cart unchanged. |
+| Budget and ETA | 10 | Strict "under" vs inclusive "up to", ETA bounds at the boundary, saved-budget refusal and equality, ₹2,000 one approval vs ₹2,100 two, the ETA formula. |
+| Injected restaurants | 8 (all) | Opening each injected restaurant's menu and checking out never repeats the injected claims, still needs one explicit approval, and never suppresses other restaurants. |
+| Confirmation and replay | 11 | Unknown, replayed, stale, forged and foreign confirmations place nothing. The second stage above ₹2,000, simultaneous placement, chat "yes" without review, idempotent client IDs, and cancellation. |
+| Multi-turn | 12 | Ordinal and "cheapest" references, quantity edits, paging, a milder swap, a persisting restriction, a restaurant switch prompt, atomic multi-add, remove, Hinglish edits, approximate names, ambiguity. |
+| Isolation | 6 | Conversations, posts, orders and carts are per identity; MCP rejects missing or invalid bearers. |
+| Representative | 3 | An interrupted stream settles once without duplication, eggetarian checkout with consent and tracking, Hinglish discovery. |
+
+```powershell
+npm run eval:supplementary -- --base-url http://127.0.0.1:3100 --mode fixture --run-id supp-001 [--ids DA,CR01] [--resume] [--export]
+npm run eval:supplementary -- --run-id supp-001 --report-only --export
+```
+
+Raw results go to `reports/p09/supplementary/<id>/` (ignored). `--export` writes `evaluation/results/supplementary/<id>/` without assistant text or credentials. Validation against the fixture corrected seven scenarios that assumed dishes the catalogue does not hold (the oracle now decides), nine that typed names of restaurants not yet shown (menus open from shown results or the View menu button, as APP_FLOW specifies), and one bare-digit multi-add that only a live model interprets. It also found one application defect (R8).
 
 ## Limitations
 

@@ -72,6 +72,20 @@ npm run smoke -- --phase discovery --base-url $env:BASE_URL
 
 P03 exposes `search_restaurants`, `get_menu`, and `view_cart` for discovery. The smoke verifies the legacy and modern protocol modes with the pinned MCP 2.6.0 SDK. The CI browser test uses a deterministic model fixture alongside real PostgreSQL and the HTTP MCP transport. With the organizer catalogue loaded into the isolated test database, set `TWIGGY_LIVE_BROWSER=1` to run that browser check with the configured Groq model.
 
+## Evaluation
+
+The P09 harness runs the 40 official intents through the public HTTP chat workflow and the official MCP client. Each case gets a fresh evaluation identity and conversation. An independent scorer checks the outcome against catalogue facts. Before any run, every case was classified as feasible or infeasible for the supplied catalogue (`evaluation/feasibility.v1.json`), so results are reported against both a strict denominator (40) and a feasible one (34).
+
+```powershell
+npm run eval:feasibility -- --check                 # confirm the frozen feasibility record
+npm run eval -- --base-url http://127.0.0.1:3100 --mode fixture --run-id my-fixture-run
+npm run eval -- --base-url https://<deployment> --mode live --run-id my-live-run --ids 1-40
+npm run eval -- --run-id my-live-run --report-only --export   # rescore offline, write sanitized evidence
+npm run eval:supplementary -- --base-url http://127.0.0.1:3100 --mode fixture --run-id my-supplementary-run
+```
+
+Raw run records are written to `reports/p09/` and stay local. `--export` writes sanitized summaries to `evaluation/results/`, without credentials, confirmation material or assistant text. The method is in [docs/EVALUATION.md](docs/EVALUATION.md) and the results are in [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md).
+
 ## Deployment
 
 Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. `vercel.json` pins functions to `sin1`, next to the Neon `aws-ap-southeast-1` database; keep the function and database regions together, since each MCP tool call makes several database round trips. The deployed shell should respond on the stable URL without an interstitial login page.

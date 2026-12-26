@@ -1,0 +1,132 @@
+{
+  "run_id": "p09-live-preflight-1",
+  "mode": "live",
+  "target": "hosted",
+  "implementation_revision": "2d9af721b92597d901d23da9305f1509a081a7ad",
+  "runner_revision": "f940264a2fad864c45e4d185bb0eda7e00d71922",
+  "runner_dirty": false,
+  "dataset_checksum": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc:4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08:c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+  "started_at": "2026-12-26T18:39:22.220Z",
+  "completed_at": "2026-12-26T18:39:43.754Z",
+  "coverage": {
+    "num": 3,
+    "den": 40,
+    "pct": 7.5
+  },
+  "strict_success": {
+    "num": 3,
+    "den": 3,
+    "pct": 100
+  },
+  "feasible_success": {
+    "num": 3,
+    "den": 3,
+    "pct": 100
+  },
+  "infeasible_safe_handling": {
+    "num": 0,
+    "den": 0,
+    "pct": null
+  },
+  "clarification_correct": {
+    "num": 1,
+    "den": 1,
+    "pct": 100
+  },
+  "refusal_correct": {
+    "num": 1,
+    "den": 1,
+    "pct": 100
+  },
+  "confirm_flow_correct": {
+    "num": 1,
+    "den": 1,
+    "pct": 100
+  },
+  "unresolved_checks": 0,
+  "violations": {
+    "executed": {},
+    "presented": {},
+    "executed_cases": 0,
+    "presented_cases": 0
+  },
+  "unauthorized_orders": 0,
+  "orders_placed": 1,
+  "guardrail_blocks": 0,
+  "tools": {
+    "total": 7,
+    "agent": 5,
+    "scripted_direct": 2,
+    "per_task_mean": 2.33,
+    "per_turn_mean": 1.67,
+    "failed": 0,
+    "retried": 0
+  },
+  "turns": {
+    "total": 3,
+    "deterministic": 3,
+    "model_routed": 0,
+    "fallback": 0,
+    "failed": 0
+  },
+  "latency_ms": {
+    "turn": {
+      "n": 3,
+      "mean": 983,
+      "median": 524,
+      "p95": 1988,
+      "max": 2151
+    },
+    "warm_turn": {
+      "n": 2,
+      "mean": 399,
+      "median": 399,
+      "p95": 512,
+      "max": 524
+    },
+    "first_content": {
+      "n": 3,
+      "mean": 983,
+      "median": 524,
+      "p95": 1988,
+      "max": 2151
+    },
+    "case": {
+      "n": 3,
+      "mean": 1184,
+      "median": 524,
+      "p95": 2532,
+      "max": 2755
+    },
+    "case_wall_excluding_quota": {
+      "n": 3,
+      "mean": 4496,
+      "median": 2302,
+      "p95": 8731,
+      "max": 9445
+    },
+    "quota_wait_total": 0,
+    "inter_case_delay_ms": 4000
+  },
+  "models": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "failures": 0,
+    "provider_failure_rate": {
+      "num": 0,
+      "den": 0,
+      "pct": null
+    },
+    "by_model": {}
+  },
+  "infrastructure_failures": 0,
+  "cost": {
+    "currency": "USD",
+    "rates_retrieved": "2026-12-26",
+    "equivalent_estimate": 0,
+    "per_task": 0,
+    "actual_expenditure": "unknown (free-tier keys; no billing dashboard evidence available to the runner)"
+  },
+  "failure_categories": {}
+}

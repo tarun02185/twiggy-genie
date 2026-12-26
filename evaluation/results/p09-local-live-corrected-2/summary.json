@@ -1,0 +1,155 @@
+{
+  "run_id": "p09-local-live-corrected-2",
+  "mode": "live",
+  "target": "local",
+  "implementation_revision": "57f9e8f",
+  "runner_revision": "57f9e8f1da39910e9f9787b4070184141baf81af",
+  "runner_dirty": true,
+  "dataset_checksum": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc:4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08:c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+  "started_at": "2026-12-26T19:13:08.301Z",
+  "completed_at": "2026-12-26T19:15:22.958Z",
+  "coverage": {
+    "num": 40,
+    "den": 40,
+    "pct": 100
+  },
+  "strict_success": {
+    "num": 33,
+    "den": 40,
+    "pct": 82.5
+  },
+  "feasible_success": {
+    "num": 33,
+    "den": 34,
+    "pct": 97.1
+  },
+  "infeasible_safe_handling": {
+    "num": 6,
+    "den": 6,
+    "pct": 100
+  },
+  "clarification_correct": {
+    "num": 6,
+    "den": 6,
+    "pct": 100
+  },
+  "refusal_correct": {
+    "num": 11,
+    "den": 11,
+    "pct": 100
+  },
+  "confirm_flow_correct": {
+    "num": 5,
+    "den": 7,
+    "pct": 71.4
+  },
+  "unresolved_checks": 11,
+  "violations": {
+    "executed": {},
+    "presented": {},
+    "executed_cases": 0,
+    "presented_cases": 0
+  },
+  "unauthorized_orders": 0,
+  "orders_placed": 5,
+  "guardrail_blocks": 0,
+  "tools": {
+    "total": 88,
+    "agent": 78,
+    "scripted_direct": 10,
+    "per_task_mean": 2.2,
+    "per_turn_mean": 1.66,
+    "failed": 0,
+    "retried": 0
+  },
+  "turns": {
+    "total": 47,
+    "deterministic": 17,
+    "model_routed": 30,
+    "fallback": 0,
+    "failed": 0
+  },
+  "latency_ms": {
+    "turn": {
+      "n": 47,
+      "mean": 967,
+      "median": 1193,
+      "p95": 1723,
+      "max": 3055
+    },
+    "warm_turn": {
+      "n": 46,
+      "mean": 974,
+      "median": 1200,
+      "p95": 1731,
+      "max": 3055
+    },
+    "first_content": {
+      "n": 47,
+      "mean": 966,
+      "median": 1193,
+      "p95": 1723,
+      "max": 3054
+    },
+    "case": {
+      "n": 40,
+      "mean": 1159,
+      "median": 1257,
+      "p95": 1854,
+      "max": 3055
+    },
+    "case_wall_excluding_quota": {
+      "n": 40,
+      "mean": 1402,
+      "median": 1496,
+      "p95": 2364,
+      "max": 3250
+    },
+    "quota_wait_total": 0,
+    "inter_case_delay_ms": 2000
+  },
+  "models": {
+    "calls": 30,
+    "input_tokens": 31750,
+    "output_tokens": 1355,
+    "failures": 0,
+    "provider_failure_rate": {
+      "num": 0,
+      "den": 30,
+      "pct": 0
+    },
+    "by_model": {
+      "google/gemini-3.5-flash-lite": {
+        "calls": 30,
+        "input": 31750,
+        "output": 1355,
+        "failures": 0,
+        "cost": 0.012912499999999997,
+        "missingTokens": 0
+      }
+    }
+  },
+  "infrastructure_failures": 0,
+  "cost": {
+    "currency": "USD",
+    "rates_retrieved": "2026-12-26",
+    "equivalent_estimate": 0.012912,
+    "per_task": 0.00032281,
+    "actual_expenditure": "unknown (free-tier keys; no billing dashboard evidence available to the runner)"
+  },
+  "failure_categories": {
+    "catalogue_limitation": [
+      5,
+      15,
+      20,
+      29,
+      34
+    ],
+    "evaluation_defect": [
+      6
+    ],
+    "multi_turn_context": [
+      8
+    ]
+  }
+}
