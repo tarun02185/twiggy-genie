@@ -9,9 +9,9 @@ for (const width of [360, 1440]) {
 
     expect(response?.status()).toBe(200);
     await expect(page).toHaveTitle("Twiggy Genie");
-    const heading = testDatabaseUrl ? "Log in" : "Twiggy Genie";
+    const heading = testDatabaseUrl ? "Welcome back" : "Twiggy Genie";
     await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(250, 248, 245)");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(252, 249, 243)");
 
     const contentWidth = await page.locator("html").evaluate((html) => html.scrollWidth);
     expect(contentWidth).toBeLessThanOrEqual(width);

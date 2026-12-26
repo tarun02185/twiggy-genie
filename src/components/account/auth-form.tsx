@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { signInInput, signUpInput } from "../../contracts/identity";
@@ -18,7 +19,7 @@ function focusNewError(node: HTMLParagraphElement | null) {
 export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: string | null }) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const signingUp = mode === "signup";
-  const action = signingUp ? "Sign up" : "Log in";
+  const action = signingUp ? "Create account" : "Log in";
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -73,30 +74,31 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
   }
 
   if (recoverSignup) return (
-    <div className="mt-5 space-y-4">
+    <div className="mt-6 space-y-4 rounded-2xl border border-border bg-card p-5">
       <p role="alert">We couldn’t confirm your session. Continue to check again. If asked, log in with the email and password you just used.</p>
-      <a className="font-semibold text-primary underline" href={accountEntry("/onboarding", next)}>Continue</a>
+      <a className="inline-flex min-h-11 items-center gap-2 font-semibold text-tomato-ink underline decoration-2 underline-offset-4" href={accountEntry("/onboarding", next)}>Continue<ArrowRight aria-hidden="true" className="size-4" /></a>
     </div>
   );
 
+  const label = "mb-1.5 block text-base font-semibold";
   return (
     <>
-      <form className="mt-5 space-y-4" onSubmit={submit} onChange={() => setError("")}>
+      <form className="mt-6 space-y-5" onSubmit={submit} onChange={() => setError("")}>
         {signingUp && (
           <div>
-            <label className="mb-1 block text-sm font-semibold" htmlFor="account-name">Name</label>
-            <Input className="h-11" id="account-name" disabled={!hydrated || busy} autoComplete="name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
+            <label className={label} htmlFor="account-name">Name</label>
+            <Input id="account-name" disabled={!hydrated || busy} autoComplete="name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
           </div>
         )}
         <div>
-          <label className="mb-1 block text-sm font-semibold" htmlFor="account-email">Email</label>
-          <Input className="h-11" id="account-email" disabled={!hydrated || busy} type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
+          <label className={label} htmlFor="account-email">Email</label>
+          <Input id="account-email" disabled={!hydrated || busy} type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-semibold" htmlFor="account-password">Password</label>
-          <div className="flex gap-2">
+          <label className={label} htmlFor="account-password">Password</label>
+          <div className="relative">
             <Input
-              className="h-11"
+              className="pr-14"
               id="account-password"
               disabled={!hydrated || busy}
               type={showPassword ? "text" : "password"}
@@ -108,21 +110,22 @@ export function AuthForm({ mode, next }: { mode: "login" | "signup"; next: strin
               onChange={(event) => setPassword(event.target.value)}
               aria-describedby={signingUp ? "password-hint" : undefined}
             />
-            <Button className="h-11" type="button" variant="outline" aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>
-              {showPassword ? "Hide" : "Show"}
+            <Button className="absolute top-0.5 right-0.5 size-11" size="icon" type="button" variant="ghost" aria-pressed={showPassword}
+              aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(!showPassword)}>
+              {showPassword ? <EyeOff aria-hidden="true" className="size-5" /> : <Eye aria-hidden="true" className="size-5" />}
             </Button>
           </div>
-          {signingUp && <p className="mt-1 text-sm text-muted-foreground" id="password-hint">Use 8 to 128 characters.</p>}
+          {signingUp && <p className="mt-1.5 text-sm text-muted-foreground" id="password-hint">8–128 characters</p>}
         </div>
-        {error && <p role="alert" tabIndex={-1} ref={focusNewError} className="text-sm text-destructive">{error}</p>}
-        <Button className="h-11 w-full" type="submit" disabled={busy || !input.success}>
-          {busy ? "Please wait…" : action}
+        {error && <p role="alert" tabIndex={-1} ref={focusNewError} className="rounded-xl bg-danger-surface px-4 py-3 text-sm text-danger">{error}</p>}
+        <Button className="w-full" size="lg" type="submit" disabled={busy || !input.success}>
+          {busy ? "Please wait…" : <>{action}<ArrowRight aria-hidden="true" /></>}
         </Button>
       </form>
-      <p className="mt-4 text-sm text-muted-foreground">
-        {signingUp ? "Already have an account? " : "New to Twiggy Genie? "}
-        <Link className="font-semibold text-primary underline" href={accountEntry(signingUp ? "/login" : "/signup", next)}>
-          {signingUp ? "Log in" : "Sign up"}
+      <p className="mt-5 text-center text-base text-foreground">
+        {signingUp ? "Already registered? " : "New here? "}
+        <Link className="font-semibold text-tomato-ink underline decoration-2 underline-offset-4 hover:decoration-tomato" href={accountEntry(signingUp ? "/login" : "/signup", next)}>
+          {signingUp ? "Log in" : "Create account"}
         </Link>
       </p>
     </>

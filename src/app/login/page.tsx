@@ -14,7 +14,7 @@ export default async function LoginPage({ searchParams }: {
   if (account) redirect(account.profile ? next ?? "/genie" : accountEntry("/onboarding", next));
 
   return (
-    <AccountFrame title="Log in">
+    <AccountFrame title="Welcome back" art="dosa">
       <AuthForm mode="login" next={next} />
     </AccountFrame>
   );

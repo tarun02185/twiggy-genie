@@ -14,7 +14,7 @@ export default async function SignupPage({ searchParams }: {
   if (account) redirect(account.profile ? next ?? "/genie" : accountEntry("/onboarding", next));
 
   return (
-    <AccountFrame title="Sign up">
+    <AccountFrame title="Create account" art="tiffin">
       <AuthForm mode="signup" next={next} />
     </AccountFrame>
   );

@@ -1,14 +1,17 @@
 "use client";
 
+import { Copy, KeyRound, Laptop, Plug } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Illustration } from "../brand/dish-art";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 
 type Token = { id: string; label: string; expires_at: string; revoked: boolean };
+const expiry = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
 export function PersonalTokens() {
-  const [tokens, setTokens] = useState<Token[]>([]);
+  const [tokens, setTokens] = useState<Token[] | null>(null);
   const [label, setLabel] = useState("");
   const [secret, setSecret] = useState("");
   const [notice, setNotice] = useState("");
@@ -64,35 +67,55 @@ export function PersonalTokens() {
   }
 
   return (
-    <section className="mt-8 space-y-3 border-t border-border pt-5" aria-labelledby="personal-tokens-heading">
-      <h2 id="personal-tokens-heading" className="text-lg font-bold">Personal MCP connections</h2>
-      <p className="text-sm text-muted-foreground">Use a personal bearer with the Streamable HTTP endpoint at <code>/mcp</code>. Tokens expire after 30 days.</p>
-      <form className="flex flex-wrap items-end gap-2" onSubmit={create}>
-        <label className="min-w-48 flex-1 text-sm">Connection label
-          <Input className="mt-1 min-h-11" value={label} onChange={(event) => setLabel(event.target.value)} maxLength={40} required />
-        </label>
-        <Button className="min-h-11" disabled={busy || !label.trim() || Boolean(secret)}>Generate token</Button>
-      </form>
-      {secret && <div className="space-y-2 rounded-lg border border-border p-3">
-        <label className="text-sm font-semibold">New token
-          <Input readOnly value={secret} onFocus={(event) => event.target.select()} />
-        </label>
-        <p className="text-sm">Copy this token now. It is shown once.</p>
-        <div className="flex gap-2">
-          <Button variant="outline" className="min-h-11" onClick={async () => {
-            try { await navigator.clipboard.writeText(secret); setNotice("Token copied."); }
-            catch { setNotice("Select the token to copy it."); }
-          }}>Copy</Button>
-          <Button className="min-h-11" onClick={() => { setSecret(""); setNotice(""); }}>Done</Button>
-        </div>
-      </div>}
-      <ul className="space-y-2">{tokens.map((token) => (
-        <li key={token.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2 text-sm">
-          <span>{token.label} · {token.revoked ? "Revoked" : `Expires ${new Date(token.expires_at).toLocaleDateString()}`}</span>
-          <Button className="min-h-11" variant="outline" disabled={token.revoked || busy} onClick={() => setRevoke(token)}>Revoke</Button>
-        </li>
-      ))}</ul>
-      {notice && <p role="status" className="text-sm">{notice}</p>}
+    <section className="mt-6 space-y-8" aria-labelledby="personal-tokens-heading">
+      <div className="rounded-2xl border border-border bg-card p-5 sm:p-6">
+        <Illustration name="connection" eager className="mx-auto w-44 sm:w-52" />
+        <h2 id="personal-tokens-heading" className="mt-3 font-display text-[1.75rem] leading-tight sm:text-[2rem]">Connect an assistant</h2>
+        <p className="mt-1 text-base">Use a personal token to connect an MCP client.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Add it as a bearer token for the Streamable HTTP endpoint at <code className="rounded bg-stone px-1.5 py-0.5 text-foreground">/mcp</code>.</p>
+        <form className="mt-5 space-y-3" onSubmit={create}>
+          <label htmlFor="connection-label" className="sr-only">Connection label</label>
+          <Input id="connection-label" placeholder="Connection label" value={label} onChange={(event) => setLabel(event.target.value)} maxLength={40} required />
+          <Button className="w-full" size="lg" disabled={busy || !label.trim() || Boolean(secret)}>Generate token</Button>
+          <p className="text-center text-sm text-muted-foreground">Copy once. Expires in 30 days.</p>
+        </form>
+        {secret && <section aria-labelledby="new-token-heading" className="mt-5 space-y-3 rounded-xl border-2 border-dashed border-tomato-ink/50 bg-blush p-4">
+          <h3 id="new-token-heading" className="flex items-center gap-2 text-base font-semibold"><KeyRound aria-hidden="true" className="size-5 text-tomato-ink" />Your new token</h3>
+          <label className="block text-sm font-semibold">New token
+            <Input readOnly value={secret} onFocus={(event) => event.target.select()} className="mt-1 font-mono text-sm" />
+          </label>
+          <p className="text-sm">Copy this token now. It is shown once. Select it to copy manually if needed.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={async () => {
+              try { await navigator.clipboard.writeText(secret); setNotice("Token copied."); }
+              catch { setNotice("Select the token to copy it."); }
+            }}><Copy aria-hidden="true" />Copy</Button>
+            <Button onClick={() => { setSecret(""); setNotice(""); }}>Done</Button>
+          </div>
+        </section>}
+        {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
+      </div>
+      <div>
+        <h2 className="font-display text-[1.75rem] leading-tight">Your connections</h2>
+        {tokens === null ? (
+          <ul aria-label="Loading connections" className="mt-3 space-y-3" aria-busy="true">
+            {[0, 1].map((row) => <li key={row} className="h-16 animate-pulse rounded-xl bg-stone" />)}
+          </ul>
+        ) : !tokens.length ? (
+          <p className="mt-3 text-muted-foreground">No connections yet. Generate a token to connect your first assistant.</p>
+        ) : (
+          <ul className="mt-2 divide-y divide-border">{tokens.map((token) => (
+            <li key={token.id} className="flex items-center gap-4 py-4">
+              {token.revoked ? <Laptop aria-hidden="true" className="size-7 shrink-0 text-muted-foreground" /> : <Plug aria-hidden="true" className="size-7 shrink-0" />}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-lg font-semibold">{token.label}</p>
+                <p className="text-sm text-muted-foreground">{token.revoked ? "Revoked" : `Expires ${expiry.format(new Date(token.expires_at))}`}</p>
+              </div>
+              {!token.revoked && <Button variant="destructive" disabled={busy} onClick={() => setRevoke(token)}>Revoke</Button>}
+            </li>
+          ))}</ul>
+        )}
+      </div>
       <AlertDialog open={revoke !== null} onOpenChange={(open) => { if (!open) setRevoke(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -101,7 +124,7 @@ export function PersonalTokens() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep connection</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { if (revoke) void remove(revoke.id); }}>Revoke token</AlertDialogAction>
+            <AlertDialogAction variant="destructive" onClick={() => { if (revoke) void remove(revoke.id); }}>Revoke token</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

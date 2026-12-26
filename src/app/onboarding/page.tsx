@@ -16,9 +16,8 @@ export default async function OnboardingPage({ searchParams }: {
   if (account.profile) redirect(next ?? "/genie");
 
   return (
-    <AccountFrame title="Set up your profile" wide>
+    <AccountFrame title="Your food preferences" wide action={<SignOut />}>
       <ProfileForm initial={null} next={next} />
-      <div className="mt-6"><SignOut /></div>
     </AccountFrame>
   );
 }
