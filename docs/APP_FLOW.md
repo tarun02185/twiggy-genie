@@ -1,160 +1,155 @@
 # Twiggy Genie | Navigation and journeys
 
-**03 / 06 · Interaction contract**  
-[Requirements](PRD.md) · [Tools and rules](TRD.md) · [HTTP inventory](BACKEND_SCHEMA.md#http) · [Visual states](UI_UX_DESIGN.md) · [Tests](IMPLEMENTATION_PLAN.md#verification)
+**03 / 06 · P07.10 · Current through P07.9.1**
 
-A route identifies a resource. A temporary drawer, cart, clarification or checkout dialog is a state of the current screen. Keep a stable URL for every conversation, order and pending external review so reload can recover safely.
+Read alongside the [component inventory](UI_UX_DESIGN.md), [HTTP contracts](BACKEND_SCHEMA.md#http), [tool contracts](TRD.md#tool-contracts) and [acceptance plan](IMPLEMENTATION_PLAN.md#verification). F01–F09 describe implemented paths. The final section separates pending P08 work. Examples illustrate intent and state, without promising exact model wording.
 
 ## Sitemap
 
-| Route | Audience and purpose | Entry, next destination and back behaviour |
-|---|---|---|
-| `/` | All, redirect only | No session → /login. Incomplete → /onboarding. Complete → /genie. |
-| `/signup`, `/login` | Guests, email and password | Signup creates a session and opens onboarding. Login or an existing session opens onboarding for an incomplete profile, otherwise the validated destination or /genie. |
-| `/onboarding` | Signed in, incomplete profile | Saving the profile resumes the validated destination or opens /genie. A completed profile goes there immediately. Edit preferences at /profile. |
-| `/genie` | Signed in, complete | Open most recently updated owned thread, or show empty welcome. Create on first message or New chat then replace URL with /genie/:id. |
-| `/genie/:id` | Owner, live chat and cart | Reload A05 and A07. Back closes overlay first, then returns to previous app route. |
-| `/orders` | Signed in, history | Open owned receipt. Empty action returns to /genie. |
-| `/orders/:id` | Owner, receipt and timeline | From chat, confirmation success or history. Back to originating thread or /orders. |
-| `/profile` | Signed in, preferences and personal tokens | Save in place. Return to last valid Genie route. Alert before discarding edits. |
-| `/review/:id` | Owner, personal MCP approval | External link opens this protected view. After approval show “Return to your assistant”. Never auto-place on page load. |
-
-Protect routes on the server as well as in navigation. For protected deep links, preserve only a validated local path in the login return state. Reject absolute or protocol-relative redirects. Never place a token or confirmation ID in navigation. A missing or foreign resource shows the same unavailable message and safe link. No automatic fallback to another user’s most recent data.
-
 ```mermaid
 flowchart TD
-    Entry[Open site or protected link] --> Auth{Signed in?}
-    Auth -->|New guest| Signup[Sign up]
-    Signup --> Session[Automatic sign-in]
-    Session --> Setup[Onboarding]
-    Auth -->|Returning guest| Login[Log in]
-    Login --> Profile{Profile complete?}
-    Auth -->|Yes| Profile
-    Profile -->|No| Setup
-    Setup --> Dest{Pending review link?}
-    Profile -->|Yes| Dest
-    Dest -->|Yes| Review[External approval]
-    Dest -->|No| App[Requested page or Genie]
-    App --> History[Orders and tracking]
-    App --> Settings[Profile and tokens]
+    Entry[Root or protected page] --> Session{Session?}
+    Session -->|No| Login[Login or signup]
+    Login --> Profile{Complete profile?}
+    Session -->|Yes| Profile
+    Profile -->|No| Setup[Onboarding]
+    Setup --> Target[Validated destination or Genie]
+    Profile -->|Yes| Target
+    Target --> Chat[Genie or owned conversation]
+    Target --> External[Review link]
+    Target --> Orders[Orders or receipt]
+    Target --> Settings[Profile and connections]
+    Chat --> Settings
+    Chat --> Orders
+    Chat --> Inline[Inline review]
+    Inline -->|Placed| Orders
+    External -->|Personal approval| Client[Return to original MCP client]
 ```
 
-Desktop rail offers New chat, recent threads, Orders, Profile and Sign out. Mobile header opens a navigation drawer and a separate cart sheet with quantity badge. Only one overlay at a time. Escape, backdrop or Back closes a non-destructive overlay and restores focus to its opener. Closing a review has no approval effect. A deliberate decline is a separate action.
+| URL | Entry and exit today |
+|---|---|
+| `/` | Configured app redirects to login, onboarding or Genie. Without configured DB it renders a bootstrap placeholder. |
+| `/signup`, `/login`, `/onboarding` | Existing session skips authentication. Complete profile skips setup. Carry a validated `next` through account entry. |
+| `/genie` | Redirect to most recently updated conversation if present. Otherwise open empty workspace. |
+| `/genie/:id` | Restore owned thread, shared cart and available reviews/receipts. Inaccessible or invalid thread offers Return to Genie. |
+| `/profile` | Save profile in place, manage personal tokens, return to Genie or sign out. |
+| `/review/:id` | Protected ReviewCard by UUID. No automatic decision on page load. Inaccessible review is unavailable. |
+| `/orders`, `/orders/:id` | Newest first, Load more and Start another order. Open receipt and return to history. Missing or foreign order gives 404. |
 
-## F01 · Join, return and revoke
+Only `/profile`, `/genie`, `/orders` and UUID paths for threads, reviews and receipts can be return targets (`src/lib/account-navigation.ts`). Ignore arbitrary paths and external URLs. The menu sheet, switch dialog, replacement mode, inline review and cancellation dialog are local UI states. They have no route or guaranteed browser Back interception.
 
-**US01 · C01, C09 · A01–03**
+## F01
 
-1. Signup collects name, email and password. Trim name and email, validate email and an 8–128 character password, never trim the password. Show/hide toggles visibility only. Disable submit while invalid or pending. On failure keep nonsensitive input and place focus on the first error. On success clear the password, verify the session belongs to the registered user, then open onboarding with the validated return path. If the response or session is unavailable, offer a session recheck through the protected onboarding route and login recovery. Never repeat registration or resend the password automatically.
-2. Login validates email/password via A01. Use a generic credential failure. A successful authenticated session routes through the profile check. Logout clears session, active streams, client caches and local private state, then replaces history with login. Server routes still recheck identity on browser Back.
-3. Onboarding selects one of six cities, street address, one diet, declared allergens or explicit none, optional budget and optional coordinate pair. Show estimate disclosure if blank. Use the [storage validation](BACKEND_SCHEMA.md#identity). Save A02 only when complete. Do not request mobile OTP. Failed save stays on the form.
-4. On Profile, dirty fields enable Save changes. Reset restores the last saved copy. A stale revision offers Reload. A successful edit invalidates pending reviews and refetches cart before further action. Explain blocked lines. A chat message alone cannot remove a saved allergy.
-5. Personal token actions use A03. Create requires a valid label. Reveal once and support Copy, then Done removes the secret from view. A clipboard failure permits selecting the visible value. Revoke opens a specific confirmation. Disable a revoked row and invalidate its pending reviews. Never offer a “show again” control.
+### Join, return and manage access · US01, US06 · C01, C09
 
-## F02 · Discover, clarify and resume
+1. Signup sends name, email and password once to A01. A successful signup establishes a session. The form checks the returned identity against get-session before onboarding. A missing or uncertain result offers Continue via the protected route. Log in if required. No automatic repeat registration. Rejected signup or login leaves an editable form with a focused error.
+2. A returning login resumes the allowed destination or root. Onboarding requires city, address, diet and explicit allergens or None. Optional coordinates travel as a pair. Blank budget means no saved ceiling, zero means zero. Save A02 and continue. Invalid fields or failed save stay on the form.
+3. Profile uses the saved revision. Reset discards local edits. A competing save requires reload. Successful edits stale open reviews. Re-enter Genie to see rechecked eligibility. Incompatible lines may need removal. Changing a chat preference never edits the account.
+4. In Profile, generate a labelled A03 token, copy once and dismiss. Confirm revocation against the right label to invalidate that connection and its open personal reviews. Browser sign-out and personal-token revocation are separate actions. Sign-out replaces the current page with login. On failure retry.
 
-**US02, US03 · C02–05, C07 · A05–07**
+## F02
 
-1. New chat creates an owned thread, leaving the shared cart visible. A quick prompt fills an editable composer. Enter sends, Shift+Enter inserts a newline. Ignore composition events while a keyboard IME is active. Disable send for empty, offline, busy or >2,000 characters. Persist a client request ID through a retry.
-2. A06 returns an accepted event and activity. Stop stops display and aborts the fetch. Reconcile the server outcome on reconnect. Never imply that aborting a stream reversed an edit.
-3. **Browse** runs TOL01, optionally TOL02. Results appear as a horizontally scrolling carousel of up to ten numbered cards with a specific DID, restaurant and reasons. Numbers come from the persisted list, so scrolling never renumbers and “add the fifth one” means card 5. Dish, cuisine and taste requests search dishes across every eligible restaurant (TOL01 `group:"dish"`), with restaurant variety among equal matches; asking for “restaurants serving dosa” returns one offer per restaurant. If a soft preference such as spicy has no exact match, the reply says so and shows the closest eligible dishes first. “View menu” adds a numbered menu list to the thread through A06 with total and matching counts; “Browse full menu” opens a drawer listing every dish, loading more as needed, with the reason each unavailable dish can't be ordered. “Show more” continues the same numbering; “go back to the previous options” restores the earlier list; “compare the second and fourth” answers without a tool call. No free-form tool argument from the browser. A named restaurant that cannot be found remains unresolved. Offer choices, never invent a match.
-4. **Order something** with enough information chooses a feasible offer, runs TOL03 then TOL05 and enters F04. A recommendation request alone never changes the cart. “Order this” resolves the visible choice by stable ID. On a fresh thread “make it two” without a unique reference asks “Which item should I make two?” Show up to three safe choices, otherwise ask for a dish.
-5. An ambiguous allergy (“I'm allergic to nuts”) asks “peanuts, tree nuts, or both?”. Cancel or a new topic sets the question aside but keeps a visible caution chip: lists leave both out and say so, and adding or reviewing a dish that declares either asks the question again before anything changes. “Both”, “peanuts”, “tree nuts” or “neither” resolves it for this conversation only. Clarification chips submit only the selected pending option. Refresh invalidates a pending choice if its version changed. For “something nice” ask one preference question. If no feasible option exists, explain the constraint and ask one targeted question about flexible criteria. No allergy override chip.
-6. Reload reads A05, replays completed messages and retrieves A07 view. A running operation shows pending and refreshes its status. Reuse the stored focus only when valid. In a second tab an external change triggers version reconciliation, never a silent overwrite. Switching threads cancels subscriptions and removes old suggestion highlights.
+### Start, discover and resume · US02, US03 · C02–04, C07, C10, C11
 
-## F03 · Change the cart
+1. New chat creates an owned A05 thread and navigates to it. It keeps the account cart, including persisted limits. A bare empty workspace can start on the first turn. Either recommendation flag enables a real `welcome` turn, reusing an untouched thread when possible. Welcome never redirects over a user's navigation. The customer's own first message can set the thread URL. A submitted draft during welcome waits for it. Returning to a started thread does not repeat welcome.
+2. Enter a request, edit a quick prompt or use [F09](#f09). A06 submits the current revision, a client UUID and text. Acceptance clears the sent draft. Watch Tool activity, response text and result cards. On completion reconcile A05 detail, recent threads and cart as needed. Stop aborts the fetch. Check [F05](#f05) before repeating a write.
+3. **Browse.** Dish and taste searches can show multiple dishes per restaurant. Restaurant searches give one eligible offer per restaurant. A soft miss can show closest matches with an explanation. No hard match means no prohibited substitution. Clarify a missing restaurant or ask what flexible preference to change. A request for recommendations alone leaves the cart alone.
+4. **Compare and page.** Compare revealed positions, scroll the current carousel or Show more. With personalized dish batches, up to 25 are saved and revealed in groups of 10, 10 and 5. Later searches skip seen IDs. The saved numbered list stops at 60. “First” keeps position 1, “first of the new ones” uses the latest batch, “last” means last revealed. “Latest” can require clarification. A new list takes over the ordinals. “Go back” can restore the preceding list subject to revalidation. Never act on hidden or out-of-range positions.
+5. **Open a menu.** View menu from an offer or a resolved text reference starts a numbered menu through A06. Its first dish becomes option 1. Browse full menu uses A11 in a drawer without changing the chat list. Page through eligible dishes or inspect unavailable reasons. Close to continue the thread.
+6. **Resolve intent.** A unique explicit add can edit immediately. “Order” can add and then preview when sufficiently grounded, including an explicitly delegated pick. Competing variants or “A or B” require a choice. Answer by name, position or a matching add card. The pending question retains requested servings and whether to review afterward. An expired or mismatched structured choice cannot turn its display label into a new command. A fresh “make it two” with no usable target asks which item.
+7. **Resolve restrictions.** Ambiguous nuts prompt for peanuts, tree nuts or both. Setting the question aside retains a visible caution, excludes both from browsing and gates conflicting edits and reviews. Answer later, including “neither” to clear this uncertainty only. A new caution can invalidate a prior review. Unknown restrictions need clarification. No saved allergy override by chat.
+8. **Resume.** A05 restores saved turns and state. A07 checks current cart. A competing cart change drops obsolete focus, pending decisions and replacements. A profile change also clears saved lists. Restrictions and unresolved caution survive. The latest transcript page can still contain historic cards. A displayed price or old button never guarantees a successful write.
 
-**US03, US04 · C04, C05 · A06, A07**
+### Welcome and explicit recall
 
-| Action | Validation and actual call | After success | If blocked |
-|---|---|---|---|
-| Add | Eligible offer, current version, TOL03 | Update badge, total and focus from Cart | Keep prior cart and explain |
-| Add from another restaurant | Store proposed offer and old version. Ask “Replace your current cart?” | Explicit Replace invokes one versioned TOL03 with replace_cart. Keep existing cart dismisses. | Missing assent or stale cart prevents replacement |
-| Plus, minus, “make it two”, “two more”, “remove one” | TOL09 with absolute quantity. Minus disabled at 1, plus disabled at 50 | Render returned lines only | At ₹544 against ₹500, leave one ₹272 item and say “Two would cost ₹544, ₹44 over the ₹500 limit you set in this chat. Nothing changed.” Offer Raise budget to ₹544 and continue, Find cheaper options and Keep current cart. If the limit is the saved profile budget, offer Edit profile budget instead of a chat raise |
-| Add several, “add both”, “add the first and third” | All picks from one restaurant go in one TOL03 call with `additional_items`, validated together | One version change; reply names every dish | Nothing changes if any line fails; a budget refusal offers one raise that completes the whole add. Picks from different restaurants ask which one |
-| Swap, “replace this” or “less spicy” | Cart Swap sends a replace selection. Genie enters replacement mode for that line and lists same-restaurant feasible options checked against the projected cart without the original line. Candidates that fit everything except the order budget are priced at the retained quantity: the reply names each one's cart total and how much it is over, and offers “Raise to ₹N and swap” (chat limit within the profile budget), Edit profile budget (profile limit), Search other restaurants or Keep. A banner names the item; only that turn's cards offer Swap to this. “Replace it with the second option” uses the active numbered list. TOL11 replaces | Preserve original units, reprice once, leave replacement mode | Keep original if no replacement or validation fails. With no replacement at that restaurant, say so, keep the cart and offer Search other restaurants or Keep. Cancel or Keep ends the mode without a write |
-| Remove | TOL10 for selected ID, including blocked lines | Last removal empties cart and disables review | Missing line prompts refresh |
-| Change chat budget | “Increase my budget to 600”, “I can spend 500 instead”, “remove the budget for this order”, “forget the earlier price limit” are explicit assent. A larger cap mentioned inside a new search asks first. “Keep it below 250 per item” tightens immediately | A recorded plan revision re-validates the existing cart through one versioned write (or completes the refused edit), then refresh. For an empty cart update only the conversation. Saved profile values never change | Above saved default, offer Profile or a cheaper option. Diet and allergens are never touched |
-| View cart | A07 view → TOL04 on mount, focus and reconnect | Ignore older versions | Mark last known figures stale and disable checkout |
+With memory enabled, eligible exact past dishes can occupy one of up to three distinct welcome slots. A meal hint may change the title or order. “My usual” looks for repeated exact dishes. A tie prompts a choice. Without a repeat the latest delivered items can be offered instead. “Order again” looks at the latest delivery. Check today's price, restrictions and availability. Distinguish no history, unavailable and unable to check. Offer a verified alternative where possible. The customer must still choose to add, review and approve. See [recommendations](TRD.md#recommendations).
 
-Disable conflicting edits throughout a pending write. A successful edit invalidates any existing review. For a stale write show “Your cart changed in another window”, fetch fresh state and require a new action. Navigation never applies a proposed switch.
+## F03
 
-## F04 · Review and place in Genie
+### Change the cart · US03, US04 · C04, C05, C11
 
-**US05 · C06 · A07, A08**
+Chat uses A06. Direct controls use A07 with the displayed cart version and a client ID. Both reach the same HTTP MCP tools. Expect at most one cart edit per turn. A successful change refreshes totals and invalidates reviews. A refused proposed change leaves the lines intact.
+
+| Request | Transition | Alternative or recovery |
+|---|---|---|
+| Add, “add both”, “first and third” | Add one or multiple distinct dishes from one restaurant in one transaction. Each merged quantity must be 1–50. | Mixed restaurants, ambiguous alternatives, oversized sets or any failing line prevent partial success. Multi-add is conversational or MCP, without a browser multi-select control. |
+| Different restaurant | Card opens Replace your current cart? Only Replace cart repeats that exact A07 proposal. Chat asks its own explicit switch question. | Keep or dismiss preserves the basket. The dialog proposal expires after 120 seconds. Its marker prevents approval by a later typed yes. A stale switch requires a new action. Switching does not itself place an order. |
+| Plus, minus, remove, “two more”, “make it two” | Stepper sets an absolute quantity within bounds. Chat distinguishes increment, decrement and set. Remove deletes the line. Last removal empties the basket. | A nonunique target needs clarification. Blocked lines can be removed. An empty basket cannot be reviewed. Profile and conversation constraints still apply. |
+| “Make it two if the total stays under ₹500” | Check the proposed whole total once. Under means at most ₹499. Supported single-option adds and quantity edits still require versioned validation. | If false, unclear, dependent on a restaurant switch or unverifiable, leave the edit undone. A condition never becomes a new budget. |
+| Swap or “something less spicy” | Resolve a named item, replacement target, latest list/cart topic or unique line. A list refinement searches again. A cart replacement keeps units and tests alternatives without the old line. Choose a replacement card or refer to its position. | Merge an existing target line only within the quantity limit. Keep the original until a valid swap. Keep exits mode. Search elsewhere may lead to a separately confirmed switch. |
+| Over budget | Explain projected total and difference. If permitted, offer the exact chat raise and continuation, cheaper alternatives or keeping the basket. A saved ceiling requires Profile. | One ₹272 item under a ₹500 ceiling cannot become two at ₹544. At R062 with a ₹540 chat cap, replacing D1547 × 2 (₹270 each) with D1550 × 2 (₹338 each) needs a permitted ₹136 increase before the ₹676 swap. |
+| Revise a cap | An explicit chat revision can tighten, raise or remove an eligible chat limit. A larger figure inside another request can prompt first. Per-unit and total limits are separate. | A different thread or externally held limit cannot be silently relaxed. A tighter restriction can immediately block checkout. No quantity inference changes the cap. |
+
+## F04
+
+### Review and place in Genie · US05 · C05, C06
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Editing
-    Editing --> Review: Valid preview
-    Review --> Editing: Deny or edit
-    Review --> Stale: Expired or changed
-    Review --> Second: Approve above threshold
-    Review --> Placing: Approve standard total
-    Second --> Editing: Deny
-    Second --> Stale: Expired or changed
-    Second --> Placing: New approval
-    Stale --> Review: Refresh and preview again
-    Placing --> Reconcile: Ambiguous response
-    Reconcile --> Receipt: Order found
-    Reconcile --> Editing: No order and review closed
+    [*] --> Cart
+    Cart --> Review: Valid preview
+    Review --> Cart: Decline or invalidate
+    Review --> Second: First approval above INR 2000
+    Review --> Placing: Standard approval
+    Second --> Placing: Fresh approval
+    Second --> Cart: Decline or invalidate
+    Placing --> Checking: Response unclear
+    Checking --> Receipt: Consumed and linked order
+    Checking --> Cart: Closed without order
     Placing --> Receipt: Committed
     Receipt --> [*]
 ```
 
-1. Enable Review order only for a fresh, nonempty, unblocked cart. Use TOL05 via A07 or the agent. A08 retrieves the frozen summary, source, expiry, restrictions, quantities, destination, total and ETA. Show “Simulated order • no payment”. Request the current one-time stage challenge separately. No consent on GET.
-2. Show the current review inline and in a focused dialog on request. Keep “Edit cart”, “Decline” and the amount-labelled action visible. Closing the dialog retains the inline pending card until expiry. Editing changes nothing until the mutation succeeds. Decline sends a denial via A08 and retains the basket. 
-3. An explicit click or new typed “yes” with the active stage nonce reaches the same controller. If a dialog is open, users can close to the inline card to type. Clear the nonce on unrelated input, thread change or expiry. “Yes, but swap…” is an edit. A generic “yes” with no active review cannot place.
-4. At exactly ₹2,000 the standard path requires one decision. Above ₹2,000 show a separate second screen, amount, stage 2 of 2 and a fresh deliberate action. Never carry an Enter key repeat into the next stage. The first action alone creates no order.
-5. Lock controls during submission. Only committed TOL06 results produce a receipt and a link to /orders/:id. Append a safe receipt summary to chat. Keep the cart empty only when the response or refetch confirms it. If the network drops, enter F05.
+1. Review order requires a current, nonempty, unblocked cart. A07 preview or a chat checkout request calls TOL05. The browser gets a review UUID. Read A08 for the frozen summary, amount, destination, restrictions, simulation label, remaining time and stage. Preview lasts five minutes.
+2. Edit cart hides the inline review. Decline explicitly denies it and retains items. Changing the basket, profile or applicable restrictions can close the previous review. Request a fresh preview after an expiry or material change.
+3. Clicking Approve or Decline obtains a fresh challenge and submits A08 decision. For a displayed Genie stage with no pending chat question, standalone typed `yes`, `approve` or `confirm`, or `no` or `decline`, can instead send the challenge through A06. A pending switch, budget or cancellation decision has its own meaning. “Yes, but change…” is not checkout authorization.
+4. Through ₹2,000 inclusive one approval suffices. Above it the first records one grant and creates no order. Focus the stage-two heading. Review the amount again and make a separate second decision. Repeated key events, double-clicks and replayed challenges cannot stand in for the second action.
+5. After final Genie approval the controller calls TOL06. Only the committed order or a reconciled consumed review yields a receipt. A button placement can create a receipt without a new chat message. Refresh the cart and follow [F06](#f06).
 
-## F05 · Failed and interrupted operations
+## F05
 
-| Situation | User feedback and safe destination |
+### Interruption and recovery
+
+| Situation | Current path and safe continuation |
 |---|---|
-| Network offline | Keep a local unsent draft in memory. Freeze mutations. On reconnect refresh identity, conversation and cart. Never queue an approval. |
-| Expired or rejected preview | Disable old controls, show changed fields and “Review again”. Re-fetch TOL04 then TOL05. Never reuse a stage nonce. |
-| Unknown placement outcome | Show “Checking your order”. Re-read A08 review status, obtain the linked order_id if consumed and verify it through A09. Open the receipt if found. If still unknown, keep ordering disabled and offer Check again. If an approved but unconsumed review expires, reconcile one last time, then offer a fresh review. |
-| Simultaneous turn | Wait for active turn, reload A05, offer to resubmit the draft as a new turn only after reconciliation. |
-| Provider busy or malformed result | Explain a temporary failure. Preserve cart. Retry read-only work or allow manual cart controls. Never claim a successful order from model text. |
-| Rejected restriction | Explain the item and conflicting rule without exposing another customer. Offer verified alternatives or removal. |
-| Expired session | Stop streams, clear private state, route to login with safe return path. Old Genie approvals require another preview. |
-| Inaccessible order or token | Generic unavailable page with Orders or Profile link. No distinction between missing and foreign IDs. |
+| Send rejected before acceptance | Keep draft and voice provenance. Same unresolved text, room and revision can reuse the client ID. A changed input or decision must respect server replay checks. |
+| Stop, disconnect or worker loss | Reload A05, check A07. A running thread is rechecked after 1.5 s. On lease expiry the server reconciles durable records. Reload if the client cannot recover. Stopping a stream cannot roll back an edit. |
+| Stale thread, cart or competing tab | Read latest state, discard obsolete decisions and choose again. Focus/online refresh the cart. There is no continuous cross-tab cart subscription. |
+| Provider failure or malformed interpretation | A fallback may recover. Otherwise clarify or show temporary failure. Keep deterministic commands, visible choices, direct cart controls, Profile, Orders and external MCP available as their dependencies permit. Never execute just part of a condition. |
+| Unknown placement | Read A08 and Check again. If consumed, use the linked receipt and A09. If approved but open, do not infer an order or automatically place again. Check Orders before requesting another review. |
+| Offline or unreachable database/MCP | Last figures can be stale. Refresh before acting. No offline purchase queue. The current client lacks a general offline lock. |
+| Session or ownership lost | Protected pages recheck account. `sessionFetch` on 401 returns to login with a safe route and no automatic replay. Some account forms use plain fetch and show errors. Re-preview under the new session. Inaccessible resources give no foreign details. |
 
-## F06 · Track, cancel and revisit
+## F06
 
-**US07 · C08 · A09–10**
+### Track, cancel and revisit · US07 · C08
 
-Open an order from its chat receipt or history. Show restaurant, item snapshots, total, quoted ETA and accelerated timeline. Refresh uses TOL07. While visible use [status updates](TRD.md#streams-and-simulation). On a status change update chat and order views without adding duplicate announcements. On disconnect show the last update and Refresh.
+Open a thread receipt or an Orders row. History includes personal MCP orders. Start another order returns to Genie without duplicating the previous one. The thread can restore several receipts. Follow the intended order's Track order link for detail.
 
-Only show enabled Cancel order when cancellable. A confirmation dialog names the order and total. “Keep order” dismisses. “Cancel order” runs TOL08, disables repeat while pending and shows CANCELLED on success. A PREPARING race shows TOO_LATE and the latest status. Terminal screens stop updates. Load more appends older history, preserving focus. Start another order opens Genie without pre-filling the cart.
+- A09 gives the current status. A10, when enabled, follows each visible nonterminal tracker across stream windows. On resume read the latest state. Intermediate steps may have passed. Ignore repeats, retain last verification on failure and allow Refresh status. With streaming disabled use bounded polling and refresh.
+- Placed → Accepted → Preparing → Out for delivery → Delivered at 0/15/45/90/150 simulated seconds. The quoted ETA remains in minutes. Cancel only before preparation. Keep order dismisses the dialog. Confirm submits A09 `cancel` with `confirmed:true`. If too late, show the error and recheck. Cancelled and Delivered stop updates.
+- Chat can track or request cancellation by one owned order UUID or the thread's last order. Resolve uncertainty via Orders. If cancellable, confirm the pending question or keep the order. TOL08 rechecks at commit. An external MCP caller is responsible for asking before invoking cancellation directly.
 
-## F07 · External MCP client
+## F07
 
-**US06 · C09, C06**
+### Personal MCP client · US06 · C09, C06
 
-```mermaid
-sequenceDiagram
-    participant P as Personal client
-    participant M as MCP server
-    participant B as Signed-in browser
-    P->>M: Discover, search, add and preview
-    M-->>P: Summary, confirmation ID and review URL
-    P-->>B: Open review URL
-    B->>M: Web review and stage decisions via A08
-    M-->>B: Approved or denied
-    B-->>P: Return to assistant
-    P->>M: place_order with original token and ID
-    M-->>P: Order or refusal
-```
+Generate a personal bearer in Profile. Connect an MCP client by Streamable HTTP to `/mcp`. Discover, search, inspect menu, edit the shared cart and preview. The client keeps the confirmation ID and gives the customer the review URL. Sign in as the owner. Verify requester label, exact basket, amount and destination. Deny or grant each required A08 stage. Return to the original client for TOL06 with its bearer and confirmation ID. A different token, copied link alone or partial approval cannot complete placement. After expiry, revocation or edits request a new valid preview with an active credential. Track through the client or Orders.
 
-Generate the personal token in Profile. In MCP Inspector choose Streamable HTTP, enter the deployed `/mcp` URL and set the Authorization bearer header. Discover tools. Use TOL01–05. Display the preview in the external client. Follow the link and log in if required. The approval page labels the requesting token and exact total. A08 is a web handler in the same deployment, never an MCP tool. Denial is terminal. Expiry requires a fresh TOL05. Only the issuing token can finish, then track with TOL07 or cancel while eligible with TOL08. The browser cannot complete the personal placement on its own.
+## F08
 
-## F08 · Evaluator journey
+### Evaluation principal · US08
 
-A04 creates a new identity each time. The runner passes the bearer directly to Inspector or the test chat transport. No personal token, browser login or review URL is required. Observe TOL05, verify no order, script an explicit yes, then call TOL06. For a high total require the challenge result, verify no order again, script a second yes, then send the challenge. A refusal or clarification is terminal when the fixture expects it. Keep evaluation credentials out of user screens and logs. Follow [evaluation rules](IMPLEMENTATION_PLAN.md#evaluation).
+A04 creates a fresh simulated owner. Use its bearer directly for MCP or A05/A06. No browser approval page. For chat checkout capture the original ephemeral `eval_review`. Verify the preview and absence of an order before a separate scripted assent. Call TOL06 with its confirmation ID. Above the threshold, verify no order, obtain a second assent and return the challenge. Check exact ordered lines and track. This is a client assertion for tests. [P09](IMPLEMENTATION_PLAN.md#evaluation) still owes full coverage and measured reporting.
 
-## F09 · Optional enhancements
+## F09
 
-Enable only after mandatory gates pass. A “Your usual” card must come from the current user’s delivered history and be rechecked against current offers. Time hints use Asia/Kolkata, with editable breakfast, lunch, evening and dinner suggestions. Hinglish messages follow identical rules, including clarification when negation is ambiguous. Voice requires a deliberate start, visible listening state, stop, editable draft and explicit Send. Spoken output has Stop and never reads personal details or tokens. Permission denial restores typing. Never accept a voice transcript as approval.
+### Hinglish and voice · C03, C10
 
+- With Hinglish enabled, a message can change the conversation language. Buttons leave it alone. “Pehla wala” can answer an active choice. “Do kar do” needs a resolved target. “Moongfali nahi” contributes an exclusion. Preserve quantities, negation, one-time conditions and uncertainty. Use English for critical transaction text with explanations where supported. Casual “haan” cannot grant checkout.
+- Record deliberately, Stop or Discard. A12 transcribes into an editable draft. Correct the text and explicitly Send. Selecting browser recognition where available still produces a marked draft. Neither transcription nor playback creates a chat turn. Edited voice input retains its marker. It cannot carry a selection or checkout challenge or confirm a pending sensitive action. Use the visible controls. An expired draft needs fresh input, never a silent typed retry.
+- Listen requests an A13 summary for an owned completed reply. Stop playback at will. Keep the on-screen facts authoritative. If speech fails, continue by typing or using the controls.
+
+## P08 handoff
+
+Preserve these paths while deciding mobile navigation and cart access, long-history access, how to surface active questions, review focus and recovery. The [gap inventory](UI_UX_DESIGN.md#gaps-and-p08) identifies missing exposure and current data limits. No design or new endpoint is implied by a journey.

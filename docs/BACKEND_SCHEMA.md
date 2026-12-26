@@ -1,9 +1,10 @@
-# Twiggy Genie | Database and authorization
+# Twiggy Genie | Database and API contracts
 
-**05 / 06 · PostgreSQL implementation contract**  
-[Technical contracts](TRD.md) · [Product](PRD.md) · [Journeys](APP_FLOW.md) · [Build and tests](IMPLEMENTATION_PLAN.md)
+**05 / 06 · P07.10 · P07.9.1 implementation**
 
-Use Neon PostgreSQL, Drizzle migrations and `node-postgres` interactive transactions. Store durable state in PostgreSQL even for the first deployed slice. No anonymous database API, shared service principal exposed to clients, session affinity or long-running job is needed.
+[Architecture and MCP](TRD.md) · [Journeys](APP_FLOW.md) · [UI consumers](UI_UX_DESIGN.md) · [Verification](IMPLEMENTATION_PLAN.md#verification)
+
+The Drizzle definitions in `src/db/schema` and four SQL migrations in `drizzle` define 17 application tables. `0000_p02_identity_catalogue` includes carts, `0001_p03_durable_discovery` adds threads and turns, `0002_p04_cart` adds lines and edit receipts, and `0003_p05_checkout` adds reviews and orders. Later features use existing columns and derived reads. No separate taste profile, tracking event log, payment, audio or embedding table.
 
 ## Ownership map
 
@@ -24,33 +25,39 @@ erDiagram
     PREVIEWS ||--o| ORDERS : creates
     PROFILES ||--o{ ORDERS : owns
     ORDERS ||--|{ ORDER_ITEMS : freezes
+    CREDENTIALS }o--o| SESSION : delegates
+    CONVERSATIONS o|--o{ PREVIEWS : binds
+    CONVERSATIONS o|--o{ CREDENTIALS : scopes
+    PREVIEWS o|--o{ CREDENTIALS : permits
+    CONVERSATIONS o|--o{ CARTS : limits
+    RESTAURANTS ||--o{ ORDERS : fulfills
+    DISHES ||--o{ ORDER_ITEMS : identifies
     PROFILES ||--o{ RECEIPTS : deduplicates
 ```
 
-The optional browser association supports evaluation profiles with no login. A browser user may temporarily lack a profile during onboarding. Verification and rate counters are standalone. Simulator events are derived from order timestamps. No webhook, address book, inventory feed, embeddings or asset store is in scope.
+
+Verification records and rate counters stand alone. Account onboarding can precede profile creation. Evaluation profiles have no login. Repositories enforce ownership with scoped predicates and composite foreign keys. A caller cannot choose an owner. The diagram shows application cardinalities, including one cart per initialized profile.
 
 ## DDL conventions
 
-Each line below is a column specification, grouped for implementation in `src/db/schema/*.ts`. Use PostgreSQL types. All fields are NOT NULL with no default unless `?` (nullable, default NULL) or `=` (explicit default) appears. `id uuid PK=uuid` means `gen_random_uuid()`. `ts` means timestamptz, `now` means now(). `owner` expands to `owner_id uuid REFERENCES profiles(id) ON DELETE CASCADE`. `U` is unique. Use database checks for enums and numeric ranges. App validators impose the narrower product bounds. All foreign keys restrict deletion unless noted. Write timestamps explicitly on updates. Never use floating point for money.
+SQL names below use `?` for nullable, `=` for default, `U` for unique, `ts` for timestamptz, `now` for now(), `uuid` as a default for gen_random_uuid(), and `owner` for `owner_id uuid REFERENCES profiles(id) ON DELETE CASCADE`. Other columns are required. Conversation and checkout timestamps use millisecond precision. Foreign keys use NO ACTION unless marked cascade. Stored money is bigint paise in whole-rupee increments. Wire money is whole INR.
 
 ### Identity
 
-Generate Better Auth tables with the installed [generator](https://better-auth.com/docs/installation) and [Drizzle adapter](https://better-auth.com/docs/adapters/drizzle). Map the [standard auth fields](https://better-auth.com/docs/concepts/database) as shown. Auth IDs and required dates may be supplied by the library. Keep the generated schema authoritative for the locked version, review any difference before migrating. Quote reserved SQL identifiers.
-
 ```text
 user
-  id text PK, name text, email text U, emailVerified boolean=false,
-  image text?, createdAt ts=now, updatedAt ts=now
+  id text PK, name text, email text U, email_verified boolean=false,
+  image text?, created_at ts=now, updated_at ts=now
 session
-  id text PK, userId text FK user.id cascade, token text U, expiresAt ts,
-  ipAddress text?, userAgent text?, createdAt ts=now, updatedAt ts=now
+  id text PK, user_id text FK user.id cascade, token text U, expires_at ts,
+  ip_address text?, user_agent text?, created_at ts=now, updated_at ts=now
 account
-  id text PK, userId text FK user.id cascade, accountId text, providerId text,
-  accessToken text?, refreshToken text?, idToken text?, scope text?, password text?,
-  accessTokenExpiresAt ts?, refreshTokenExpiresAt ts?, createdAt ts=now, updatedAt ts=now
-  U(providerId,accountId)
+  id text PK, user_id text FK user.id cascade, account_id text, provider_id text,
+  access_token text?, refresh_token text?, id_token text?, scope text?, password text?,
+  access_token_expires_at ts?, refresh_token_expires_at ts?, created_at ts=now, updated_at ts=now
+  U(provider_id,account_id)
 verification
-  id text PK, identifier text, value text, expiresAt ts, createdAt ts=now, updatedAt ts=now
+  id text PK, identifier text, value text, expires_at ts, created_at ts=now, updated_at ts=now
 
 profiles
   id uuid PK=uuid, auth_user_id text? U FK user.id cascade, kind text,
@@ -67,12 +74,11 @@ rate_windows
   PK(bucket,subject_digest,minute)
 ```
 
-- Profile kind is `web` iff auth_user_id is present and `eval` otherwise. Require a trimmed 1–240 character address for web in the application. City must be a seeded value. Latitude/longitude must be both null or both present, ranges ±90/±180. Save nulls when using the fallback. City change without a new point resets coordinates. Budget null or nonnegative, whole INR ×100. Restrict external money inputs to ₹10,000,000 or less and reject overflow. Revision ≥0.
-- Diet is exactly `veg, jain, eggetarian, nonveg`. The same allergen check on profile and dish arrays enforces subset of `{peanut,tree_nut,dairy,egg,gluten,soy,shellfish}` and no null element. Sort and deduplicate in the app. See [canonical policy](TRD.md#policy).
-- Credential kind is `genie, personal, eval`. Scope is `standard` for normal Genie delegation, `place` for a Genie checkout controller, `personal` or `eval` for matching external kinds. Only place scope has review_id, checked against the bound owner, thread, session and approved preview. Add (owner_id,review_id) FK to previews(owner_id,id) after previews exist. Require an approved, unexpired Genie preview before minting place scope. Permit only discovery and TOL06 on that specific review with this scope. Reject placement on standard scope. Personal and eval use their respective checkout gates. Require session_id iff genie. Conversation reference optional only for genie, null otherwise. Add composite FK `(owner_id,conversation_id) → conversations(owner_id,id)` on creation of that table. Require 32-byte digest, expiry after issuance, hits >0. Validate profile kind, session owner and conversation owner before granting. A personal label is 1–40 printable characters.
-- Index session.userId, account.userId, verification.identifier, credentials(owner_id,kind), credentials.expires_at and rate_windows.minute for revocation, lookup and cleanup. Use atomic upsert for rate counters keyed by route and hashed trusted proxy IP or principal. No untrusted forwarded IP. Do not return auth tokens through general profile reads.
-- Better Auth owns password hashing, session expiry and invalidation. Enable email/password only. Use database-backed sessions with immediate validation, no stale cookie cache at approval. HttpOnly secure cookies on HTTPS. Disable auth routes for eval identities. Validate origin and session on every browser write. No token in URL, localStorage or analytics.
-- Use separate migration and runtime database roles. Revoke public schema writes, disallow direct client DB access. Require a verified principal in all private repository constructors. Every SELECT, UPDATE and DELETE includes owner_id or the verified profile ID. Joins include ownership. No mutable global “current user”. Restrict raw SQL to scoped repositories with parameters. This is backend-enforced tenancy, not an assumed RLS policy. Check another user’s known resource ID returns 404. A supplied `owner_id` is an invalid field.
+- Better Auth owns the four text-ID tables. Account and session index `user_id`, verification indexes `identifier`. Passwords and auth tokens stay outside profile responses. Email/password signup auto-signs in. [Session and bearer boundaries](TRD.md#identity-and-http) apply to each request.
+- `web` requires an auth user and a trimmed address of 1–240 characters. `eval` has neither. Profile revisions are nonnegative. City, diet and allergen domains follow [shared types](TRD.md#shared-types) and the six cities below. Arrays exclude nulls. The API normalizes case, spaces, hyphens, peanuts, tree nuts, milk and eggs, sorts and deduplicates up to 50 supplied entries. Unknown values fail validation.
+- Coordinates must be paired, within ±90/±180 and, for web saves with a point, within 50 km of the catalogue city centre. Null selects the city estimate. Optional budget spans ₹0–10,000,000.
+- `genie` requires a session. Standard delegation may carry a thread. Place scope requires both thread and review. Composite owner/thread and owner/review foreign keys cascade on deletion. `personal` and `eval` have matching scopes with no session, thread or review reference. Only personal has a printable 1–40 character label. Unique 32-byte digest, expiry after issuance, owner/kind and expiry indexes.
+- `rate_windows` records positive hits by bucket, 32-byte subject digest and window start. Atomic upsert uses a minute or the shared speech day in the same indexed `minute` column. Request subjects use validated Vercel forwarding data in deployment or a shared unattributed bucket.
 
 ### Catalogue and cart
 
@@ -98,9 +104,9 @@ receipts
   created_at ts=now, PK(owner_id,request_id)
 ```
 
-Require restaurant IDs `^R[0-9]{3}$`, dish IDs `^D[0-9]{4}$`, ratings 0–5, coordinates as above, price band 1–4, veg_type in `veg, egg, nonveg`, Jain-friendly implies veg, spice 0–5, prep 1–240 minutes, all prices positive and divisible by 100. Version ≥0, quantity 1–50. The nullable cap_thread_id tracks the conversation that set a cart-specific total limit. Add a composite FK (owner_id,cap_thread_id) to conversations(owner_id,id) after that table exists. On an external cap or a cap contributed by two different threads clear the pointer and prohibit loosening. On empty basket reset it. For a validated TOL09 limit revision, read the matching pending option while checking the locked cart version. Only that thread’s explicit decision may revise it. Both JSON constraint columns must be objects matching the [Filters](TRD.md#shared-types) subset in application validation. An empty cart has null restaurant_id and no lines. Enforce that correspondence in the cart transaction. Delete old lines before switching restaurants.
+IDs, diet flags and numeric ranges follow [tool types](TRD.md#shared-types). Jain-friendly implies veg. Spice includes zero, preparation 1–240 minutes, price band 1–4, quantities 1–50 and prices positive. City/open/cuisine/rating and restaurant/price indexes support discovery. Duplicate names remain distinct. `receipts.created_at` is indexed.
 
-Index `restaurants(city,is_open,cuisine,rating DESC)` and `dishes(restaurant_id,price_paise)` for scoped candidates. Existing composite unique indexes cover cart lookups. Index receipts.created_at for retention. At 500 offers per city defer GIN and fuzzy search until measured. Keep duplicate names. Parameterize every query, including LIKE escaping.
+`hard` and `predicates` are JSON objects for basket-wide and line-specific constraints. `cap_thread_id` references an owned conversation. Total and per-unit caps share this provenance. External or mixed contributions can leave a cap without a revising thread. A null restaurant requires empty hard constraints and no cap owner. Composite references keep all lines at one restaurant. Version starts at zero. Cart edit receipts deduplicate requests and are separate from customer order receipts.
 
 ### Conversation
 
@@ -112,47 +118,33 @@ turns
   id uuid PK=uuid, owner_id uuid, conversation_id uuid, client_id uuid,
   base_revision int, input_digest bytea, user_text text, status text,
   plan jsonb?, assistant_text text?, result jsonb?, tool_summary jsonb='[]',
-  usage jsonb='{}', lease_until ts?, created_at ts=now, finished_at ts?,
+  usage jsonb='{"models":[]}', lease_until ts?, created_at ts=now, finished_at ts?,
   FK(owner_id,conversation_id) conversations(owner_id,id) cascade,
   U(owner_id,conversation_id,client_id)
 ```
 
-Nonnegative revisions. Status is `running, complete, failed, interrupted`. Add partial unique index on (owner_id,conversation_id) where status='running'. Index conversations(owner_id,updated_at DESC) and turns(owner_id,conversation_id,created_at,id). Validate state on both read and write. An illustrative persisted state after a successful selection follows.
+Indexes order threads by owner and descending update time/ID, turns by owner, conversation and descending creation time/ID. One partial unique index allows a single `running` turn per thread. Running requires lease and no finish time. `complete`, `failed` and `interrupted` require finish time and no lease. Input digest is 32 bytes.
 
-```json
-{
-  "schemaVersion":1,
-  "profileRevision":2,
-  "cartVersion":1,
-  "hard":{"diet":"veg","avoid":["peanut"],"max_total":299,"max_eta":30},
-  "soft":{"spice":"hot"},
-  "choices":["D2114","D1815"],
-  "focus":"D2114",
-  "pending":null,
-  "reviewId":null,
-  "lastOrderId":null,
-  "locale":"en",
-  "list":{"kind":"recommendations","title":"Recommendations","next_offset":10,"matching":34,
-    "request":{"prefer":{"min_spice":4}},
-    "items":[{"id":"D2114","name":"Mysore Masala Dosa (Regular)","restaurant_id":"R085","restaurant":"Sweet Corner 85",
-      "price":272,"spice":4,"rating":4.7,"eta":19}]},
-  "previousList":null,
-  "replace":null,
-  "budgetOrigin":"message",
-  "caution":null,
-  "topic":"list"
-}
-```
+**State version 1** is parsed in `src/contracts/chat.ts`. Older optional fields default to null. The browser receives a projection, never the worker plan.
 
-P07.5 added `list`, `previousList`, `replace` and `budgetOrigin` as optional fields with null defaults, so older rows parse unchanged and no migration is needed. `list` is the most recently displayed numbered list (`recommendations`, `menu` or `replacements`, at most 60 compact items) with the request needed to fetch its next page or show it again. Hard limits are re-applied from `hard` at use time, so a stored request can never widen them. `previousList` supports “go back”. `replace` names the cart line being replaced and its quantity. `budgetOrigin` records whether `hard.max_total` came from a message or an explicit revision. A cart change from another thread keeps recommendation and menu lists but drops focus, pending decisions, replacement mode and replacement lists. A profile change clears all lists. The final P07.5 review added, with the same null defaults: `caution` `{avoid:Allergen[],question}` for an allergy mentioned but not resolved (it survives cart and profile changes, is applied to reads only, and gates cart writes and preview of a dish that declares it with CLARIFICATION_REQUIRED); `topic` (`list` or `cart`, whichever the customer touched last, set by every cart write including card buttons) to anchor relative requests; `list.request.group` so “show more” continues dish- or restaurant-level search; and `extra` lines on a pending restaurant switch and on a budget follow-up so a multi-dish add is approved and completed as one change.
+| State | Contents and lifetime |
+|---|---|
+| `schemaVersion, profileRevision, cartVersion` | Versions used to detect context changes. Conversation revision is a separate SQL column. |
+| `hard, soft, budgetOrigin, locale` | Filters without query, optional hot/mild spice, light, cuisine and meal, budget origin message/revision or null, language en/hi-Latn. |
+| `choices, focus, topic, replace` | Up to 60 dish IDs, focused dish or null, list/cart topic, active swap source with dishId, restaurantId, quantity and name. |
+| `list, previousList` | Recommendations, menu or replacements. Revealed compact `items` carry IDs, names, price, spice, rating, ETA and optional reason/badge. Request retains query, preference, grouping, restaurant/source, temporary filters, exclusions or milder constraint. Also title, next_offset, optional counts, welcome and batchStart. Server-only `hidden` (up to 25 offers) and `basis` are stripped on both lists. |
+| `pending` | One versioned question with expiresAt in epoch ms. `clarify` stores operation, IDs, quantity and optional reviewAfterChoice. `switch` holds dish, units, extras, session binding and optional dialog marker. `revise_limit` carries ID, session binding, key, amount or null and optional follow-up edit. `cancel` identifies an order. `restriction` stores a question. Treat binding fields as private, never as proof of authority. |
+| `caution, reviewId, lastOrderId` | Unresolved allergen list and question survive changes of topic and context. Review and order references are UUIDs or null. No confirmation ID in state. |
 
-Initialize with empty hard/soft maps, current versions, empty choices and nullable fields null. Pending is null or `{id,kind,options,baseCartVersion,expiresAt}` with a fresh UUID id. Kinds are clarify, switch, revise_limit, cancel and restriction. Options hold validated IDs, quantity or a single revised numerical cap. A `revise_limit` created by a budget refusal also stores the refused action (`then`: add, set or swap with dish, quantity and name) and the proposed amount; `amount:null` removes the limit. Expire at five minutes or version mismatch. Locale en or hi-Latn. Bound choices to 60, mirroring `list.items`. Page state lives in `list.next_offset`; show more appends to the same list and continues its numbering. Never store authorization secrets, hidden reasoning or raw tool outputs in state. Generate a short local title, avoid PII. Store sanitized text and summary only. Profile and cart remain authoritative.
+**Turn lifecycle** in `src/db/repositories/conversations.ts` and `src/app/api/chat/route.ts`
 
-1. On A06, verify owner, size ≤2,000 characters and exact client UUID. Lock the conversation briefly. Check the existing request before revision comparison. Same ID and digest returns cached completion or running status. Conflicting reuse returns 409. A stale revision returns 409 with current revision. Insert a running turn with a 45-second lease, commit, then do network work. One running turn per thread.
-2. On each worker load, derive context from structured state, last six complete turns and owner-scoped profile/cart. If cart or profile changed, discard invalid focus, stale pending approvals and obsolete recommendations. Retain stricter chat constraints. Unknown schema versions block writes until migrated. Never reconstruct consent from text history.
-3. Persist the validated action plan and operation keys before any mutation. An edit plan may carry `revision:{max_total?,max_price?}` (number or null) for an explicit customer budget revision; the cart write accepts it only from the running, leased Genie turn whose ID equals the request ID. Genie makes at most one cart write per turn and uses the turn ID as its operation key; a multi-dish add is one atomic `add_to_cart` with `additional_items`, so recovery reconciles exactly one receipt. Reuse it for the matching MCP receipt only. Do not put a database lock around HTTP. Business writes compare expected cart version. Use a separate review reference for a preview.
-4. Finalize with a short transaction locking the thread and running turn. Update state and increment revision only if the same lease and base revision still hold. Persist answer, status, safe tool name/outcome/timing and usage, clear lease, then send done. A stale worker must abandon its output. On failed/interrupted turn invalidate uncertain pending state and increment revision once.
-5. After disconnect, A05 returns saved state and the latest running/finished turn. Do not restart a turn whose lease is active. On expiry mark interrupted under lock, reconcile the persisted action key against receipts, cart version, open preview and orders. Rehydrate a committed edit or receipt, never automatically re-place. If uncertain, show the authoritative cart or history and ask. A new authenticated session may read old threads but must re-preview Genie checkout. Separate threads share one cart, never their unresolved references.
+1. Lock the owned room and reconcile expired work. Check client UUID and parsed input digest before revision. Identical finished input replays the saved result, different input gives KEY_REUSE. Active work gives TURN_BUSY. An old revision gives STALE_CONVERSATION. Welcome requires revision zero.
+2. Claim a 45-second lease. Reconstruct shown offers from up to 12 recent completed results. A changed cart clears obsolete focus, replacement and ordinary pending decisions. A changed profile clears lists too. Preserve hard and soft constraints, caution, unresolved restriction, locale and last order as applicable. Do network work outside the transaction.
+3. Checkpoint replacement lookup, cart edit and/or control intent (preview, decide, cancel). An edit uses the turn UUID as its one request key. Its plan can include a verified revision, profile/version checks and targeted spice requirement. A direct A07 button instead uses its client UUID and coordinates with the locked conversation. It does not insert a chat turn.
+4. Finalize only against the same unexpired lease and base revision. A concurrent profile/cart mismatch can produce STALE_CONTEXT with safety state retained. Save text, result, safe tool summary and model usage, increment revision, clear lease and publish the result. A first offer can supply the thread title.
+5. On uncertain edits preserve attempts and check again. The next detail read or claim reconciles expired work with the owned edit receipt, preview, linked order or cancellation timestamp. Mark interrupted and advance revision, retaining a recovered outcome where known. Never reconstruct approval from history or automatically re-place.
+
+Chat proposals carry a cart version and a five-minute expiry. An unresolved restriction can continue to block writes after its question expires. A direct cart switch proposal lasts 120 seconds and carries a dialog marker. Dismissing the dialog leaves the cart intact. A later chat assent cannot approve a dialog proposal.
 
 ### Previews and orders
 
@@ -161,13 +153,13 @@ previews
   id uuid PK=uuid, owner, token_digest bytea U, encrypted_token bytea?,
   mode text, binding text, conversation_id uuid?, cart_version int, profile_revision int,
   snapshot jsonb, required smallint, approved smallint=0, stage_digest bytea?,
-  stage_session text?, status text='open', created_at ts=now, expires_at ts,
+  stage_session text?, status text='open', created_at ts, expires_at ts,
   consumed_at ts?, U(owner_id,id),
-  FK(owner_id,conversation_id) conversations(owner_id,id)
+  FK(owner_id,conversation_id) conversations(owner_id,id) cascade
 orders
   id uuid PK=uuid, owner, preview_id uuid U, restaurant_id text FK restaurants.id,
   restaurant_name text, address_snapshot jsonb, total_paise bigint,
-  eta_minutes int, placed_at ts=now, cancelled_at ts?, U(owner_id,id),
+  eta_minutes int, placed_at ts, cancelled_at ts?, U(owner_id,id),
   FK(owner_id,preview_id) previews(owner_id,id)
 order_items
   owner_id uuid, order_id uuid, dish_id text FK dishes.id, name text,
@@ -175,10 +167,9 @@ order_items
   FK(owner_id,order_id) orders(owner_id,id) cascade
 ```
 
-- Preview mode follows credential kind. Binding is a server-generated stable identifier for session + conversation for Genie or exact credential ID for personal/eval. Use session row ID, never cookie token. Require thread for Genie preview. Reference only a public random review ID in the UI. Store confirmation digest for lookup. Only Genie needs the recoverable copy, sealed using a standard authenticated encryption library with PREVIEW_KEY, random nonce and owner/review binding. Erase encrypted value on closing. Personal and eval copies are returned once to the originating bearer. Lost values require re-preview.
-- Status `open, denied, stale, expired, consumed`. Required 1 or 2, approved between 0 and required. Expiry = creation + 5 minutes. consumed_at set iff consumed. Stage digest is a one-time nonce hash. For browser approvals bind to the active owner session and stage. For evaluation high totals use the challenge digest. Explicitly clear on use. Add unique partial index (owner_id,binding) where status='open', and lookup indexes (owner_id,status) and expires_at.
-- Freeze restaurant ID/name, sorted lines, quantities, price, prep, declared allergens, veg flags, spice, hard constraints, total, ETA, destination and profile/cart versions. Validate snapshot with Zod. For immutable order_items.metadata retain menu facts and recorded restrictions needed for explanation. Require quantity 1–50, unit and total positive whole INR in paise, ETA positive, cancelled_at ≥ placed_at. Compute total from lines under lock. Never accept a client-submitted amount.
-- Index orders(owner_id,placed_at DESC,id). Grant no runtime UPDATE on order_items or monetary history. Allow only cancellation timestamp updates on orders. No status column that can drift. Generate status and the event timeline from [simulator offsets](TRD.md#streams-and-simulation) at read time. There is no payment table.
+- One open preview per owner/binding. Genie binds session and conversation. Personal and evaluation bind the exact credential, with no conversation FK. Confirmation lookup uses a 32-byte digest. Only Genie stores a sealed recoverable copy. Stages use a digest and, for browser decisions, session binding.
+- Status is open, denied, stale, expired or consumed. Only consumed has `consumed_at`. Expiry is exactly five minutes after creation. Approved is between zero and required (1 or 2). Indexes cover owner/status, expiry and orders by owner, descending placement time and ID.
+- `snapshot` freezes `cart, restaurant, menu[], hard, line_predicates[], destination{city,address,lat,lng}, restrictions{diet,allergens}`. A placed order stores destination, restaurant name, positive total and ETA. Each immutable line records menu facts, predicates, hard limits and restrictions in metadata. One order per preview. Cancellation cannot predate placement. Status is derived from timestamps.
 
 ## Seed
 
@@ -199,89 +190,93 @@ Use the supplied ZIP’s `twiggy_genie_v1` directory outside publicly served ass
 | Mumbai | 18 | 19.058968 | 72.878222 |
 | Pune | 19 | 18.51159 | 73.874473 |
 
-1. Generate auth migration. Create profiles and catalogue, carts, conversations, credentials, turns, previews, orders, receipts, rate windows and all constraints in dependency order. Test migration on an empty database. Check file checksums before import. A different dataset version needs a reviewed manifest, never silently overwrite the official fixtures.
-2. Copy restaurant fields by name. Treat description as untrusted text. Preserve both hour ranges including overnight. Never execute or send descriptions to the model. Keep `is_open` boolean authoritative. Validate 111 open and nine closed. Bands observed 1–3, documented domain 1–4. No hardcoded list of safe restaurants.
-3. Map dishes by name except `price → price_paise` ×100. Preserve names, IDs and parent. CSV blank allergens represent `[]` in the paired JSON, otherwise split on semicolons. Parse true/false explicitly. Reject missing values, ambiguous enums and malformed rows before committing. Expect 2,032 veg, 193 egg, 775 nonveg, 768 Jain-friendly, 875 empty allergen arrays and 430 spice-zero records. Prices ₹92–706, preparation 10–30 minutes. No per-dish stock field. Do not “correct” the 0 values to 1.
-4. Upsert restaurants then dishes by ID in one transaction. Never truncate user tables. Run again and compare deterministic sorted checksums and counts. If a later approved catalogue change affects a basket, require new review. Intents belong to the evaluation harness only. They must never enter retrieval or training prompts.
-5. Real row example, D0001 belongs to R001, vegetarian Mysore Masala Dosa, ₹343, spice 4, 10 minutes, rating 4.1, Jain flag false, allergens empty. Store 34300 paise. An illustrative ₹300 cap excludes it. A scoped candidate query follows, with remaining policy checks in the commerce layer.
-
-```sql
-SELECT d.id, d.price_paise, d.prep_minutes, r.lat, r.lng
-FROM restaurants r JOIN dishes d ON d.restaurant_id = r.id
-WHERE r.city = $1 AND r.is_open AND d.price_paise <= $2
-  AND d.veg_type = ANY($3::text[])
-  AND NOT (d.allergens && $4::text[])
-  AND (NOT $5::boolean OR d.jain_friendly)
-ORDER BY r.id, d.id
-```
-
+`scripts/catalogue` validates the original manifests and CSV parity. The importer upserts restaurants then dishes transactionally. It preserves untrusted descriptions, duplicate names, empty allergen lists and zero spice. Availability comes from `is_open`. The v1 audit found 111 open restaurants, 25 dishes per restaurant and 40 evaluation intents. Intents stay outside runtime discovery. Repeated seed checks compare sorted counts and checksums without clearing customer records.
 
 ## Transactions
 
-Use parameterized PostgreSQL READ COMMITTED with explicit locks. Acquire in one order for operations needing multiple records. Lock profile, relevant credential/session, cart, affected menu rows in ID order, then preview and order as applicable. Keep conversation claims/finalization separate. Re-read predicates while locked. Sample database clock after lock acquisition for expiry and cancellation. Retry serialization/deadlock failure once with the original idempotency key only when known rolled back.
+| Operation | Committed behaviour |
+|---|---|
+| Profile or evaluation setup | Check live identity and expected revision for profile edits. Save profile, ensure cart and invalidate reviews. Reassess contents on subsequent cart reads. A04 creates an independent profile, cart and credential together. |
+| Edit | Lock profile and cart, check credential, then matching receipt before version. Check owned thread and active worker where applicable. Validate projected lines, restrictions and switch authority. Change lines and parent, increment once on material change, invalidate previews and synchronize thread state. Save keyed receipt even for a successful no-op. Removal permits cleanup of blocked baskets. |
+| Catalogue coordination | Transactional validation uses a shared transaction advisory lock. The sole importer takes the matching exclusive lock. This preserves SELECT-only runtime access. Uncoordinated external changes would bypass this convention. |
+| Preview and price drift | Recheck the basket and active restrictions. Stronger persisted limits can advance the cart version and invalidate all open previews. Otherwise supersede just this binding. Detected price drift at checkout refreshes line prices, advances version and invalidates stale approvals before returning refusal. |
+| Challenge and decision | Lock and verify fresh snapshot, binding, session, version, stage and expiry. Issuing a challenge replaces its digest. A valid decision clears it, denies or advances once. A GET can retire expired secrets but cannot grant approval. |
+| Placement | Recheck live credential, locked bound preview, current values, approvals and database time. High-value evaluation stage one only issues a challenge. Final placement inserts order and lines, consumes preview, clears secret material, stales peers, empties and versions cart and updates the bound thread. A replay yields ALREADY_PLACED with owned order ID. |
+| Cancellation or revocation | Lock owned order and sample database time before cancellation. Already cancelled is idempotent. Late returns TOO_LATE. Token revocation invalidates bound personal previews. Logout invalidates session-bound Genie previews and ends delegation. |
 
-| Write | Atomic steps | On race or invalid request |
-|---|---|---|
-| Profile save | Upsert own profile and ensure one cart. Require prior revision on edit. Increment profile revision, revalidate cart, mark open previews stale. | Keep incompatible lines visible with blocked reasons until repaired. |
-| Cart edit | Under owner lock check receipt first. Match operation and normalized input digest. Compare version, validate candidate including every retained line. Update parent and lines, bump version once, invalidate open previews, persist safe receipt. | Same key and digest returns original response. Different input is KEY_REUSE. Client ignores older versions. Failed swap rolls back. |
-| Price refresh | Compare stored unit price to current dish. Refresh affected line prices and bump version once in a separate committed cart refresh. | Refuse previous checkout. Show change and require a new preview. Do not roll back invalidation by throwing inside the update. |
-| Preview | Recheck policy and stock signal, freeze snapshot and versions, supersede previous bound preview, persist challenge metadata. | Expired open rows are closed under lock. Repeated previews never approve. |
-| A08 stage | Validate owner, session, binding, fresh snapshot and stage. Compare nonce digest, clear nonce, increment once or deny. Return the next stage number if needed. Its nonce requires a new challenge POST. | A repeated stage cannot count twice. GET review is read-only. Issue nonce only via protected POST. |
-| Placement | Check bound digest, live principal, expiry, status, versions, full recalculation and mode-specific [approval](TRD.md#checkout). Insert order + lines, mark consumed, clear secret, clear cart, increment version, stale other previews. | High-value evaluation stage one commits only a challenge. Unique preview FK and row lock prevent duplicate orders. On replay return owner-scoped existing ID. |
-| Cancel | Lock owned order. Recompute current status. If eligible set cancelled_at once. | Idempotently return CANCELLED or refuse late cancellation. |
-| Revoke | Mark credential revoked, invalidate bound open personal previews. For logout invalidate delegated credentials and Genie reviews for session. | Check revocation again inside placement. Do not approve via a dead session. |
-
-### Retention and data minimization
-
-Use TLS for database connections and host-managed encrypted storage where available. Keep secrets in local ignored env files and deployment environment only. Use separate keys for auth and preview recovery. Restrict database access, redact structured logs, never persist provider chain of thought. Store only necessary address, profile and user-visible conversation content. Disclose that chat text may be sent to the selected provider. Avoid sending account identifiers and street address. Remove secrets from text and telemetry before forwarding.
-
-Proposed daily maintenance command `npm run db:cleanup` deletes old rate windows (>1 day), cart receipts (>48 h), expired delegated credentials, and test profiles older than 48 h in dependency order. Erase closed preview secrets immediately. Expire open previews lazily by time on reads and writes, even without cleanup. Retain web chat up to 30 days, prune finished turns and clear inactive state, preserve minimal referenced thread IDs for order linkage. Retain demo order snapshots until project teardown. Maintenance is operator-run from a trusted shell, never a public cleanup endpoint. Limit retries to receipt retention. No webhooks or file uploads.
+Closing a preview clears challenge and recoverable confirmation material. Expired reviews are retired on access. Bulk retention for old identities, credentials, turns, counters and receipts remains deferred (TG-022). No cleanup command or scheduled deletion guarantee exists.
 
 ## HTTP
 
-These are the browser-facing REST and streaming contracts. All paths below start at the app origin. JSON request → successful output unless marked otherwise. IDs in paths are UUIDs except Better Auth internals. Use the [TRD](TRD.md#identity-and-http) for errors and authorization. Sign-in and signup delegate to the installed library, which manages its own response envelope. All commerce methods exposed to assistants are [TOL01–11](TRD.md#tool-contracts), with no duplicate public placement endpoint.
+All paths below are relative to the configured origin. `:id` and cursors are UUIDs. `?` marks optional input. Unless stated, use the signed-in web session and a completed profile. Browser writes require matching Origin. A05/A06 also accept the original evaluation bearer without cookies. An Authorization header there selects evaluation authentication, never personal MCP or a cookie fallback. A04 is public. [TOL01–11](TRD.md#tool-contracts) are the only public MCP commerce tools.
 
-| ID | Method and route | Input → output and guard |
-|---|---|---|
-| A01 | POST `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api/auth/sign-out`, GET `/api/auth/get-session` | Signup {name,email,password}, signin {email,password}, signout empty. Use native Better Auth automatic signin on registration. Forward the HttpOnly session cookie and return only the minimal user in mutation JSON. The browser checks the session before onboarding. A duplicate signup issues no session and returns a generic error. |
-| A02 | GET, PUT `/api/profile` | Session. GET returns own Profile or onboarding-required. PUT {city,address,diet,allergens,budget?,lat?,lng?,revision?} → Profile including revision. Full replacement, null budget clears. |
-| A03 | GET, POST `/api/tokens`, DELETE `/api/tokens/:id` | Session. List personal {id,label,expires_at,revoked} only. POST {label} → {id,token,expires_at} once. DELETE → {revoked:true}. |
-| A04 | POST `/api/eval/token` | Exact public [contract](TRD.md#a04--official-evaluation-endpoint). No user selection. |
-| A05 | GET, POST `/api/conversations`, GET `/api/conversations/:id` | Session or test bearer. POST {} → {id,revision}. List latest 20 with cursor. Detail → {id,revision,state,turns,next_cursor,evidence?}. Return safe states and 20 recent turns, never plan or secrets. Only the authenticated evaluation owner receives evidence. |
-| A06 | POST `/api/chat` | Session or test bearer. {conversation_id,client_id,revision,text,review_id?,stage_nonce?,selection?} → SSE. Only a trusted session can submit a Genie approval. Eval chat uses its original bearer, never a browser grant. |
-| A07 | POST `/api/cart/action` | Session. {conversation_id,client_id,action,args} → Cart or safe review reference. Only view, add, set, remove, swap, preview. Map to TOL04,03,09,10,11,05 with active constraints. Require expected_version for browser edits and preview. Allow only a server-recorded switch after explicit acceptance. |
-| A08 | GET `/api/reviews/:id`, POST `/api/reviews/:id/challenge`, POST `/api/reviews/:id/decision` | Session. GET → sanitized snapshot, source, status, approved, required, expires_at and order_id when consumed. Challenge {stage} → {stage_nonce} for current stage, invalidates previous nonce. Decision {stage,stage_nonce,decision} with approve or deny → {status,approved,required,order?}. For Genie only, invoke TOL06 with placement scope after the final committed grant. If placement response is lost, load GET and reconcile by order_id. |
-| A09 | GET `/api/orders`, POST `/api/orders/:id/action` | Session. List latest 20 owned summaries with cursor. {action:"track"} or {action:"cancel",confirmed:true} after user dialog → Order via TOL07/08. |
-| A10 | GET `/api/orders/:id/events` | Session, G3 enabled. SSE event id order ID + state, payload {order_id,status,cancellable}. Stop on terminal. |
+The common JSON reader requires `application/json`, valid UTF-8 and at most 16,384 bytes. Private JSON and streams use no-store. Success shapes below are direct unless prefixed **wrapped**, which means `{ok:true,data:...}`. Typical failure is `{ok:false,error:{code,message,retryable,details?}}`. A01 uses `{code,message}`. Invalid input is generally 400, missing identity 401, wrong origin or incomplete onboarding 403, inaccessible resource 404, version or review conflict 409, policy refusal 422, rate limit 429 and dependency failure 503. Follow returned codes and Retry-After where supplied. Reconcile uncertain writes before retrying.
 
-**A05 evidence** is `{order_count:int,cart_version:int,last_order_id:UUID|null,turn_usage:Usage,tool_count:int}` for the fresh evaluation principal. Aggregate tool attempts and usage for the requested owned thread. Count direct harness calls separately. Usage contains model-level input/output token counts, provider and latency in milliseconds. The harness calculates cost offline.
+### Account and threads
 
-**A06 selections** are optional `{kind:"menu"|"more"|"choice"|"switch"|"revise_limit"|"cancel",ref:string}` attached to a user-visible text action. Validate the reference against the current thread’s saved offer, page or pending options. Recompute pagination server-side. These actions never authorize placement. A06 typed yes with a stage nonce uses exactly A08 decision logic. A07 maps client_id to the cart request key and persists focus and reviewId with the same turn protocol as A06 for mutations. A view returns cart state without adding a chat turn.
+| ID and route | Request → success |
+|---|---|
+| A01 · POST `/api/auth/sign-up/email`, `/api/auth/sign-in/email` | `{name,email,password}` or `{email,password}` → `{user:{id,name,email}}` and session cookie. Name 1–120, email up to 254, password 8–128 without trimming. |
+| A01 · GET `/api/auth/get-session`, POST `/api/auth/sign-out` | Session read → `{user,session:{id,expiresAt}}` or null. Sign-out → `{success:true}` and cookie update. |
+| A02 · GET, PUT `/api/profile` | Session only. GET → BrowserProfile or `{onboarding_required:true}`. PUT `{city,address,diet,allergens,budget?,lat?,lng?,revision?}` → BrowserProfile with all fields and current revision. Omit revision on creation, match on edit. Omitted or null budget clears it. Coordinate pair nullable. STALE_PROFILE 409, INVALID_LOCATION 422. |
+| A03 · GET, POST `/api/tokens`, DELETE `/api/tokens/:id` | GET → `{tokens:[{id,label,expires_at,revoked}]}`. POST `{label}` → 201 `{id,token,expires_at}` once. DELETE → `{revoked:true}`. |
+| A04 · POST `/api/eval/token` | `{diet,allergens,city,budget?}` → 200 `{token}` only. Budget may be omitted, never null. [Official example](TRD.md#a04). |
+| A05 · GET, POST `/api/conversations` | GET with optional `cursor` → `{conversations:[{id,title,revision,updated_at}],next_cursor}`. POST `{}` or `{reuse_empty:true}` → `{id,revision}`. Reuse serializes on owner and looks for an untouched thread. |
+| A05 · GET `/api/conversations/:id` | Optional turn `cursor` → `{id,revision,state,turns,next_cursor,receipt_ids?,evidence?}`. Pages of 20, latest first for threads and chronological within each turn page. Null cursor ends pagination. First web page with lastOrderId can include up to 20 owned orders linked by thread previews, oldest of those first. |
 
-For A06 evaluation runs, emit TOL05 data only to the authenticated test harness via a dedicated `eval_review` event. TOL06 returns any second challenge directly to the harness. The harness uses the same MCP endpoint and test bearer to submit the separately scripted approval step. Never place these fields in chat content, saved transcripts or browser analytics. A07 and A08 remain session-only. Validate all incoming UUIDs and ownership before returning any record.
+A public turn is `{id,user_text,status,assistant_text,result,tool_summary}`. Assistant text and result can be null. Result contains `offers`, nullable `cart` and `error`, optional `list, reasons, actions, review_id, order`. A list describes kind, start, title, next_offset and optional counts, restaurant_id, replacing and welcome. Reasons use `{dish_id,text,badge?}`. Up to four actions carry `{kind,label}`. These are historical results, distinct from current approval state.
 
-**Illustrative A02 PUT** with optional coordinates omitted. GET and PUT success return these fields with the current revision.
+Only evaluation detail includes `evidence:{order_count,cart_version,last_order_id,turn_usage:{models},tool_count}`. Orders and cart are owner-wide. Models and tool starts aggregate across the requested thread. Model records include provider, model, latency_ms and optional token counts, outcome and HTTP status. Count direct harness tool calls separately.
 
-```json
-{"city":"Pune","address":"Demo address","diet":"jain","allergens":["gluten"],"budget":500,"revision":0}
-```
+### A06 · POST `/api/chat`
 
-**Illustrative A06 request and abbreviated event stream**
+Send `{conversation_id,client_id,revision,text,review_id?,stage_nonce?,selection?,voice_draft?}`. Text is nonblank, up to 2,000 characters. The route accepts `selection:{kind,ref}` with the following kinds, even though the shared input enum also declares switch, revise_limit and cancel. Those three direct kinds return ACTION_UNAVAILABLE.
 
-```json
-{"conversation_id":"52113dcd-d2af-4603-a755-55a011099d68","client_id":"7c3209bb-f06d-43b1-b946-483ed452a364","revision":3,"text":"Make it two"}
-```
+| Kind | Reference and meaning |
+|---|---|
+| `welcome`, `more` | Browser sends `start` or `list`. Server selects the untouched welcome or current continuation. |
+| `menu`, `replace` | Shown dish ID identifying the restaurant, or cart dish ID to replace. |
+| `choice` | Visible option in the active add question. Cannot carry review fields. |
+| `action` | Suggested action reference such as approve, decline, cheaper, search_elsewhere, cancel_replace or more. Profile uses a link. Pending-action assent cannot authorize placement. |
 
-```text
-event: tool
-data: {"name":"view_cart","phase":"end","elapsed_ms":72}
+Only a web Genie typed decision can use the displayed review ID and current nonce. A voice draft requires a valid signed reference for this owner, session and conversation, with no review fields or selection. Invalid combinations, disabled voice and expired drafts return 422.
 
-event: text
-data: {"delta":"Two would cost ₹544. Would you like to keep one?"}
+A successful POST opens fetch SSE with IDs `<turn_id>.<sequence>` and JSON data. Route limit 60 s, work signal 30 s. The response streams progress and then the completed result. It currently emits the reply as one text delta.
 
-event: done
-data: {"revision":4}
-```
+| Event | Data |
+|---|---|
+| `accepted` | `{turn_id,revision}` before work or replay |
+| `tool` | `{name,phase,elapsed_ms?,code?}`, start/end |
+| `eval_review` | Full TOL05 Preview only on a successful fresh evaluation preview. Ephemeral, absent on browser calls, stored results and replay. |
+| `review`, `order` | `{review_id}` or `{order}` |
+| `choices` | `{offers,list?,actions?,reasons?}`, can contain actions alone |
+| `cart`, `error` | `{cart}` or `{code,retryable}` |
+| `text`, `done` | `{delta}` and final `{revision}` |
 
-These examples are illustrative only. Timing is not a benchmark. Verification gates [T02 through T12](IMPLEMENTATION_PLAN.md#verification) exercise the ownership, transaction and recovery guarantees.
+A saved failure can finish with done. CHECK_CART, lost lease, abort or stream failure may end without done. Reload A05 and A07, then A08/A09 where relevant. A06 has no event-offset resume protocol.
 
+### Cart, review and orders
+
+| ID and route | Request → success |
+|---|---|
+| A07 · POST `/api/cart/action` | `{conversation_id,client_id,action,args}` → **wrapped** Cart or `{review_id}` for preview. View alone permits omitted conversation_id. See arguments below. |
+| A08 · GET `/api/reviews/:id` | `{id,snapshot,source,label,status,approved,required,expires_at,order_id}`. Source genie/personal. Label and order ID nullable. No confirmation secret. |
+| A08 · POST `/api/reviews/:id/challenge` | `{stage}` (1 or 2) → `{stage_nonce}`. Replaces the prior challenge for that review. |
+| A08 · POST `/api/reviews/:id/decision` | `{stage,stage_nonce,decision}` with approve or deny → `{status,approved,required,order_id?,order?}`. Final Genie grant invokes TOL06 through a new scoped credential. Personal approval returns to the original external caller for placement. |
+| A09 · GET `/api/orders` | Optional `cursor` → `{orders:[{order_id,restaurant_name,status,total,placed_at}],next_cursor}`, newest 20 first. |
+| A09 · POST `/api/orders/:id/action` | `{action:"track"}` or `{action:"cancel",confirmed:true}` → **wrapped** Order. |
+| A10 · GET `/api/orders/:id/events` | Tracking enabled, owned order. SSE described below. |
+| A11 · GET `/api/menu` | Query `restaurant_id`, optional `conversation_id` and `offset` (0–100, default 0) → **wrapped** TOL02 data plus `restrictions` string. Page size 12. Unavailable reasons requested only at offset zero. No conversation mutation. |
+
+A07 `view` takes `{}`. Other actions require `expected_version`. `preview` needs only that field. Add `dish_id` for `remove`, also `quantity` for `set`, or `replacement_id` for `swap`. For `add` send `dish_id` with optional quantity (default 1) and replace_cart (default false). The browser cannot supply arbitrary filters, additional_items or a budget revision via A07. REST edit client_id becomes the MCP request_id. For multi-item chat edits use A06.
+
+A10 authenticates and tracks before opening the stream. A `status` event carries `{order_id,status,cancellable,placed_at,checked_at}` with ID `<order_id>:<status>`. A matching Last-Event-ID can yield `verified{order_id,checked_at}`. Heartbeat comments carry no business state. `end{reason}` is terminal, window or unavailable. A disconnect can preempt end. [Timing and reconnect](TRD.md#streams-and-simulation) differ from chat.
+
+### Speech
+
+| ID and route | Request → success |
+|---|---|
+| A12 · POST `/api/voice/transcribe` | Multipart `conversation_id, audio, duration_ms` → **wrapped** `{text,uncertain,latency_ms,draft}`. For browser recognition send JSON `{conversation_id,source:"browser"}` → **wrapped** `{draft}` only. |
+| A13 · POST `/api/voice/speak` | `{conversation_id,turn_id}` for an owned complete reply → **wrapped** `{display,locale,mime,audio,latency_ms}` with base64 MP3 and en/hi summary. No arbitrary text input. |
+
+Speech routes have 30-second limits. Feature off gives 404 on valid requests. Audio over 2 MiB or time limit gives 413, unsupported input 415 or 422, empty transcript or nothing to read 422, busy/rate limited 429, quota or unavailability 503. No provider error bodies. Observe the [voice controls and quotas](TRD.md#voice).
