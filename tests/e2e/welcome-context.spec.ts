@@ -143,6 +143,31 @@ test.describe("welcome suggestions and the conversation that follows", () => {
     await expect(cartLine(page, `1 × ${other}`)).toHaveCount(0);
   });
 
+  test("restaurant switch waits for the cart refresh before accepting replacement", async ({ page, baseURL }) => {
+    await register(page, baseURL!);
+    await openGenie(page);
+    const cards = page.getByRole("region", { name: "Lunch ideas for you" }).getByRole("article");
+    await expect(cards).toHaveCount(3);
+    const original = await label(cards.first());
+    const other = await label(cards.nth(1));
+    await cards.first().getByRole("button", { name: "Add to cart" }).click();
+    await expect(cartLine(page, `1 × ${original}`)).toBeVisible();
+    const release = Promise.withResolvers<void>();
+    await page.route("**/api/cart/action", async route => {
+      if (route.request().postDataJSON().action === "view") await release.promise;
+      await route.continue();
+    });
+    const replace = page.getByRole("alertdialog").getByRole("button", { name: "Replace cart" });
+    try {
+      await cards.nth(1).getByRole("button", { name: "Add to cart" }).click();
+      await expect(replace).toBeVisible();
+      await expect(replace).toBeDisabled();
+    } finally { release.resolve(); }
+    await replace.click();
+    await expect(cartLine(page, `1 × ${other}`)).toBeVisible();
+    await expect(cartLine(page, `1 × ${original}`)).toHaveCount(0);
+  });
+
   test("reload and return never repeat the welcome", async ({ page, baseURL }) => {
     await register(page, baseURL!);
     await page.setViewportSize({ width: 360, height: 800 });

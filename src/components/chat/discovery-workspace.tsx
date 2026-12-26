@@ -884,7 +884,7 @@ export function DiscoveryWorkspace({ profile, initial, threads, threadsCursor = 
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>Keep existing cart</AlertDialogCancel>
-            <AlertDialogAction onClick={() => {
+            <AlertDialogAction disabled={cartDisabled || replacement?.version !== liveCart?.version} onClick={() => {
               if (replacement) void changeCart({ action: "add", args: { dish_id: replacement.dish.dish_id,
                 expected_version: replacement.version, replace_cart: true } });
             }}>Replace cart</AlertDialogAction>
