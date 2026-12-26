@@ -14,26 +14,69 @@ export function displayDish(name: string): { base: string; variant: string | nul
 export type ArtTone = "butter" | "apricot" | "mint" | "lilac" | "sky";
 export type DishArtSource = { slug: string; tone: ArtTone };
 
-// Canonical bases with a dedicated illustration. Masala Dosa shares the dosa art, as in the approved boards.
-const art: Record<string, DishArtSource> = {
-  "kadai paneer": { slug: "kadai-paneer", tone: "butter" },
-  "mysore masala dosa": { slug: "mysore-masala-dosa", tone: "apricot" },
-  "masala dosa": { slug: "mysore-masala-dosa", tone: "apricot" },
-  "chole bhature": { slug: "chole-bhature", tone: "mint" },
-  "idli sambar": { slug: "idli-sambar", tone: "sky" },
-  "lemon rice": { slug: "lemon-rice", tone: "butter" },
-  "fruit custard": { slug: "fruit-custard", tone: "lilac" },
+// Only these display bases have local assets. Keep the recommendation table out of the client.
+const art: Record<string, ArtTone> = {
+  "aloo paratha": "mint",
+  "bhel puri": "sky",
+  "butter chicken": "butter",
+  "chettinad chicken": "apricot",
+  "chicken kathi roll": "mint",
+  "chilli paneer": "sky",
+  "chocolate brownie": "apricot",
+  "chole bhature": "mint",
+  "crab masala": "sky",
+  dabeli: "butter",
+  "dal makhani": "mint",
+  "egg biryani": "apricot",
+  "egg fried rice": "mint",
+  "fish fry": "butter",
+  "fruit custard": "lilac",
+  "grilled chicken bowl": "apricot",
+  "gulab jamun": "lilac",
+  "hyderabadi chicken biryani": "butter",
+  "idli sambar": "sky",
+  "jeera rice": "mint",
+  "kadai paneer": "butter",
+  "kung pao chicken": "apricot",
+  "lemon rice": "butter",
+  "masala dosa": "apricot",
+  "medu vada": "mint",
+  "millet khichdi": "sky",
+  "mutton biryani": "mint",
+  "mysore masala dosa": "apricot",
+  "paneer biryani": "lilac",
+  "paneer butter masala": "mint",
+  "paneer tikka salad": "butter",
+  "pani puri": "mint",
+  "pav bhaji": "apricot",
+  "peanut chikki": "lilac",
+  "prawn curry": "mint",
+  "quinoa salad": "apricot",
+  rasmalai: "lilac",
+  "rava upma": "butter",
+  "rogan josh": "sky",
+  "schezwan fried rice": "butter",
+  "sprouts chaat": "sky",
+  "vada pav": "mint",
+  "veg dum biryani": "sky",
+  "veg hakka noodles": "lilac",
+  "veg manchurian": "mint",
+  "veg thali": "apricot",
 };
 
 const tones: ArtTone[] = ["butter", "apricot", "mint", "lilac", "sky"];
 
 function key(name: string) {
-  return displayDish(name).base.normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
+  // A size may follow the coastal qualifier. Keep both visible in displayDish.
+  const normalized = name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const base = normalized.replace(/\s*\((regular|large|special|combo)\)$/, "");
+  return base === "veg thali (coastal)" ? "veg thali" : base;
 }
 
 /** The illustration for a dish name, or null when its base has none (use the pastel fallback). */
 export function dishArt(name: string): DishArtSource | null {
-  return art[key(name)] ?? null;
+  const base = key(name);
+  return Object.hasOwn(art, base) ? { slug: base.replaceAll(" ", "-"), tone: art[base] } : null;
 }
 
 /** A stable pastel for any dish base, so the same dish always gets the same field. */
