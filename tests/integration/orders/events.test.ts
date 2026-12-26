@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDatabase } from "../../../src/db/client";
-import { conversations } from "../../../src/db/schema";
+import { conversations, dishes, restaurants } from "../../../src/db/schema";
 import { openDiscoveryClient } from "../../../src/mcp/client";
 import { readOrderStream, type StreamEvent, type StreamOutcome } from "../../../src/lib/order-stream";
 import { scenarioServer } from "../conversation/http";
@@ -15,14 +15,38 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
   let http: Awaited<ReturnType<typeof scenarioServer>>;
   const owners: string[] = [];
 
-  beforeAll(async () => { http = await scenarioServer(); });
+  // CI migrates an empty database. Tracking only needs one real order line.
+  const restaurantId = "R965";
+  const dishId = "D9651";
+  let installed = false;
+  beforeAll(async () => {
+    http = await scenarioServer();
+    await getDatabase().transaction(async (tx) => {
+      await tx.insert(restaurants).values({
+        id: restaurantId, city: "Bengaluru", name: "Stream Test Kitchen", cuisine: "South Indian",
+        description: "", lat: 12.97, lng: 77.59, rating: 4, isOpen: true, openHours: "", priceBand: 1,
+      });
+      await tx.insert(dishes).values({
+        id: dishId, restaurantId, name: "Tracking Dosa", vegType: "veg", jainFriendly: false,
+        pricePaise: 10000, spiceLevel: 0, allergens: [], prepMinutes: 10, rating: 4,
+      });
+    });
+    installed = true;
+  });
   beforeEach(async () => {
     await resetSignupWindow();
     vi.stubEnv("ENABLE_TRACKING_STREAM", "1");
   });
   afterAll(async () => {
-    for (const owner of owners) await removeOrders(owner);
-    await http.close();
+    try {
+      for (const owner of owners) await removeOrders(owner);
+      if (installed) {
+        await getDatabase().delete(dishes).where(eq(dishes.id, dishId));
+        await getDatabase().delete(restaurants).where(eq(restaurants.id, restaurantId));
+      }
+    } finally {
+      await http?.close();
+    }
   });
 
   async function customer() {
@@ -55,7 +79,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("delivers transitions over a real SSE connection without any customer message", async () => {
     const me = await customer();
-    const order = await deliver(me.ownerId, ["D1815"], 13);
+    const order = await deliver(me.ownerId, [dishId], 13);
     const stream = open(me.cookie, order);
     expect((await stream.response).headers.get("content-type")).toContain("text/event-stream");
     await stream.until(() => stream.statuses().includes("ACCEPTED"));
@@ -73,7 +97,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("catches a cancellation made through another client at 20 seconds", async () => {
     const me = await customer();
-    const order = await deliver(me.ownerId, ["D1815"], 19);
+    const order = await deliver(me.ownerId, [dishId], 19);
     const stream = open(me.cookie, order);
     await stream.until(() => stream.statuses().includes("ACCEPTED"));
     const client = await openDiscoveryClient(new URL("/mcp", http.origin), await genieToken(me));
@@ -91,7 +115,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("settles a cancellation racing the 45-second boundary on the state the server committed", async () => {
     const me = await customer();
-    const order = await deliver(me.ownerId, ["D1815"], 44.6);
+    const order = await deliver(me.ownerId, [dishId], 44.6);
     const stream = open(me.cookie, order);
     const cancel = await fetch(`${http.origin}/api/orders/${order}/action`, {
       method: "POST", headers: { "Content-Type": "application/json", Origin: http.origin, Cookie: me.cookie },
@@ -108,13 +132,13 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("resumes after reload or delivery, and confirms instead of replaying a held state", async () => {
     const me = await customer();
-    const preparing = await deliver(me.ownerId, ["D1815"], 60);
+    const preparing = await deliver(me.ownerId, [dishId], 60);
     const reload = open(me.cookie, preparing);
     await reload.until(() => reload.statuses().length > 0);
     reload.close();
     expect(reload.events[0]).toMatchObject({ name: "status", data: { status: "PREPARING", cancellable: false } });
 
-    const delivered = await deliver(me.ownerId, ["D1815"], 200);
+    const delivered = await deliver(me.ownerId, [dishId], 200);
     const after = open(me.cookie, delivered);
     await after.until(() => after.outcome() === "terminal");
     expect(after.statuses()).toEqual(["DELIVERED"]);
@@ -130,7 +154,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("keeps two orders on one account apart", async () => {
     const me = await customer();
-    const [early, late] = [await deliver(me.ownerId, ["D1815"], 5), await deliver(me.ownerId, ["D1815"], 100)];
+    const [early, late] = [await deliver(me.ownerId, [dishId], 5), await deliver(me.ownerId, [dishId], 100)];
     const one = open(me.cookie, early);
     const two = open(me.cookie, late);
     await one.until(() => one.statuses().length > 0);
@@ -147,7 +171,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
   it("rejects foreign, unknown and unauthenticated requests uniformly", async () => {
     const me = await customer();
     const other = await customer();
-    const theirs = await deliver(other.ownerId, ["D1815"], 5);
+    const theirs = await deliver(other.ownerId, [dishId], 5);
     const foreign = await (await open(me.cookie, theirs).response);
     const unknown = await (await open(me.cookie, randomUUID()).response);
     expect(foreign.status).toBe(404);
@@ -159,7 +183,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
 
   it("ends access after logout", async () => {
     const me = await customer();
-    const order = await deliver(me.ownerId, ["D1815"], 5);
+    const order = await deliver(me.ownerId, [dishId], 5);
     expect((await open(me.cookie, order).response).status).toBe(200);
     const out = await fetch(`${http.origin}/api/auth/sign-out`, { method: "POST", headers: { "Content-Type": "application/json", Origin: http.origin, Cookie: me.cookie }, body: "{}" });
     expect(out.status).toBe(200);
@@ -169,7 +193,7 @@ describe.skipIf(!testDatabaseUrl)("P07.8 live order tracking over SSE", { timeou
   it("keeps manual tracking when streaming is disabled", async () => {
     vi.stubEnv("ENABLE_TRACKING_STREAM", "");
     const me = await customer();
-    const order = await deliver(me.ownerId, ["D1815"], 20);
+    const order = await deliver(me.ownerId, [dishId], 20);
     expect((await open(me.cookie, order).response).status).toBe(404);
     const tracked = await fetch(`${http.origin}/api/orders/${order}/action`, {
       method: "POST", headers: { "Content-Type": "application/json", Origin: http.origin, Cookie: me.cookie },
