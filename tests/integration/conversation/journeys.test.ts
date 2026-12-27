@@ -187,6 +187,31 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     expect(more.last.result?.cart?.items[0].quantity).toBe(4);
   });
 
+  it("changes the food topic without carrying over servings or losing an allergy", async ({ skip }) => {
+    if (!seeded) skip();
+    const diner = await http.web({ city: "Bengaluru", diet: "veg", allergens: [], budget: null });
+    const first = await diner.send("Show me dosa for three people, without peanuts");
+    expect(first.state.pending).toMatchObject({ kind: "clarify", quantity: 3 });
+    const next = await diner.send("Show me dessert");
+    expect(next.state.pending).toBeFalsy();
+    expect(next.last.result?.cart?.items ?? []).toHaveLength(0);
+    expect(next.state.hard.avoid).toContain("peanut");
+    const offers = next.last.result!.offers;
+    expect(offers.length).toBeGreaterThan(0);
+    expect(offers.every(o => o.restaurant.cuisine === "Desserts" && !o.best.allergens.includes("peanut"))).toBe(true);
+    const add = await diner.send("Add option 1");
+    expect(add.last.result?.cart?.items).toEqual([expect.objectContaining({ dish_id: offers[0].best.dish_id, quantity: 1 })]);
+  });
+
+  it("keeps an absent dish distinct from a cuisine or a restaurant name", async ({ skip }) => {
+    if (!seeded) skip();
+    const diner = await http.web({ city: "Pune", diet: "nonveg", allergens: [], budget: null });
+    const result = await diner.send("Show me chicken biryani");
+    expect(result.last.assistant_text).toMatch(/couldn't find chicken biryani/i);
+    expect(result.last.assistant_text).not.toContain("that fits .");
+    expect(result.last.result?.cart?.items ?? []).toHaveLength(0);
+  });
+
   // P09-R8: a named cuisine is not a dish name. Its restaurants' dishes are the matches.
   it("finds a named cuisine such as seafood or street food, still applying every restriction", async ({ skip }) => {
     if (!seeded) skip();

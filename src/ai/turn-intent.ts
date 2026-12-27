@@ -61,11 +61,13 @@ export function resolveReference(ref: string, items: { dish_id: string; name: st
   return found.length === 1 ? found[0].dish_id : undefined;
 }
 
+const servingsPhrase = /\bfor\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(?:people|persons|pax|of us))?\b(?![.,]\d|\s*(?:minutes?|mins?|hours?|hrs?|days?|seconds?|rupees?|rs\b|inr\b))/i;
+
 export function requestedFood(text: string) {
   const cleaned = text.trim().replace(/^(?:please |can you |could you )/i, "");
   const match = /^(order|get me|buy|i(?:'d like| would like| want)|find me|show me)\s+(.+)$/i.exec(cleaned);
   if (!match) return null;
-  const object = match[2].split(/[,;.!?]|\s+(?:for (?:the|my|our) |under |below |within |up to |that arrives |without |with no )|\s+for\s+(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/i)[0].trim();
+  const object = match[2].replace(servingsPhrase, " ").split(/[,;.!?]|\s+(?:for (?:the|my|our) |under |below |within |up to |that arrives |without |with no )/i)[0].trim();
   const restaurant = /^(?:.*?\s+)?from\s+(.+)$/i.exec(object);
   const amount = object.match(new RegExp("^" + numberPattern + "\\s+", "i"));
   const food = object.slice(amount?.[0].length ?? 0).replace(/^(?:a|an|some|the)\s+/i, "");
@@ -79,7 +81,7 @@ export function requestedFood(text: string) {
 
 export function namedMatch(name: string, query: string) {
   const tokens = normalizedName(name).split(" ");
-  return normalizedName(query).split(" ").every((term) => tokens.includes(term) || (term.endsWith("s") && tokens.includes(term.slice(0, -1))));
+  return normalizedName(query).split(" ").every((term) => tokens.includes(term) || tokens.includes(term + "s") || (term.endsWith("s") && tokens.includes(term.slice(0, -1))));
 }
 
 // Only bypass generation when every part of the request is a name, an
@@ -96,6 +98,7 @@ export function hasExplicitFoodIntent(text: string, food: ReturnType<typeof requ
     .replace(/\b(?:for (?:the|my|our) (?:office|team|family)|whatever they recommend)\b/g, " ")
     .replace(/\b(?:from|something|anything|spicy|vegetarian|veg|nonveg|eggetarian|jain|that|i am|i'm|and|please)\b/g, " ")
     .replace(new RegExp("^\\s*" + numberPattern + "\\b"), " ");
+  if (servingsHint(text)) rest = rest.replace(servingsPhrase, " ");
   return !rest.replace(/[\s,.!?]/g, "");
 }
 
@@ -104,7 +107,7 @@ export function hasExplicitFoodIntent(text: string, food: ReturnType<typeof requ
  * choices so that picking one adds that many. One serving, durations and amounts are not hints.
  */
 export function servingsHint(text: string): number | undefined {
-  const match = /\bfor\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)(?:\s+(?:people|persons|pax|of us))?\b(?!\s*(?:minutes?|mins?|rupees?|rs\b|inr\b))/i.exec(text);
+  const match = servingsPhrase.exec(text);
   if (!match) return undefined;
   const value = count(match[1].toLowerCase());
   return value >= 2 && value <= 50 ? value : undefined;

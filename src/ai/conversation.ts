@@ -1677,7 +1677,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     }
     // The customer's own words set the limits. A model copy of the same limit is dropped; a real
     // disagreement is asked about (P09-R1: "under 350" parsed as ₹349 versus a proposed 350).
-    const limits = reconcileLimits(parsed.hard, plan.hard);
+    const limits = reconcileLimits(parsed.hard, plan.hard, parsed.priceWords);
     if ("conflict" in limits) {
       const key = limits.conflict;
       return end(say("Which " + (key === "max_eta" ? "delivery time in minutes" : key.includes("spice") ? "spice level" : "price limit") + " should I use?",
@@ -1755,7 +1755,8 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
         }
       }
       if (calls < limit) await liveCart();
-      return end(query ? say("I couldn't find " + query + " that fits " + summary() + ". What else would you like to try?", query + " " + summary() + " mein fit hota hua nahi mila. Aur kya try karein?")
+      const restrictions = summary();
+      return end(query ? say("I couldn't find " + query + (restrictions ? " that fits " + restrictions : "") + ". What else would you like to try?", query + " " + summary() + " mein fit hota hua nahi mila. Aur kya try karein?")
         : say("Nothing fits " + summary() + " right now. Which preference would you like to change?", "Abhi " + summary() + " mein kuch fit nahi hota. Kaunsi preference badlein?"));
     }
     const shownOffers = batched ? eligible.slice(0, pageSize) : eligible;
@@ -1769,12 +1770,13 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     // including when the model asked for clarification instead of a plain search.
     const servings = servingsHint(text);
     const keepServings = () => { if (servings) state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: servings, ...expiry() }; };
-    if (needsClarification) {
+    const alternative = !food?.restaurant && unmatchedDishQuery(query, shownOffers.map(offer => offer.best.name));
+    if (needsClarification && !alternative) {
       keepServings();
       return end(say("Here are some " + (query ? query + " " : "") + "options that fit " + (summary() || "your profile") + ". " + (servings ? "Which one should I add for " + countWord(servings) : "Which would you like") + ", or what should I change?",
         "Yeh rahe kuch " + (query ? query + " " : "") + "options jo " + (summary() || "aapki profile") + " mein fit hote hain. " + (servings ? servings + " plates ke liye kaunsa daalun" : "Kaunsa chahiye") + ", ya kya badlun?"));
     }
-    if (food?.order && (plan.action === "add" || plan.action === "search")) {
+    if (!alternative && food?.order && (plan.action === "add" || plan.action === "search")) {
       if (!food.query && !Object.keys(state.hard).length && !Object.keys(state.soft).length) return end(say("Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?"));
       if (!delegated && food.dish && (eligible.length > 1 || result.next_offset !== null)) {
         state.pending = { kind: "clarify", action: "add", options: state.choices, quantity: food.quantity, reviewAfterChoice: true, ...expiry() };
@@ -1801,7 +1803,7 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     keepServings();
     const ask = servings ? say(" Which one should I add for " + countWord(servings) + "?", " " + servings + " plates ke liye kaunsa daalun?") : "";
     // P09-R5: results that only share a restaurant name or cuisine are never presented as the named dish.
-    if (unmatchedDishQuery(query, shownOffers.map((offer) => offer.best.name))) {
+    if (alternative) {
       return end(say("I couldn't find " + query + (scope ? " that fits " + scope : "") + ". Here are the closest matches instead.",
         query + (scope ? " " + scope + " mein" : "") + " nahi mila. Yeh sabse kareeb wale options hain.") + ask);
     }

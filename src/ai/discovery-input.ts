@@ -28,7 +28,16 @@ export const spicyWords = /\b(?:spicy|teekha|tikha|teekhi|tikhi|teekhe|masaledar
 // Negation keeps its scope: "not too spicy", "isn't very spicy", "zyada teekha nahi" are milder, never spicy.
 const milderWords = /\b(?:less|not|non|isn'?t|aren'?t|never|nothing)(?:[ -](?:too|very|so|that|overly|really))?[ -]spicy\b|\b(?:kam|halka|halki|thoda kam) (?:teekha|tikha|teekhi|spicy|mirch)\b|\b(?:zyada|jyada|bahut|itna|jyaada) (?:teekha|tikha|teekhi|spicy)\s+(?:nahi|nahin|nhi|mat|na)\b|\bteekha (?:nahi|nahin|mat)\b/i;
 
-export function discoveryConstraints(text: string): { hard: Filters; clarify?: string } {
+type PriceWords = Partial<Record<"max_price" | "max_total", number>>;
+
+export function discoveryConstraints(text: string): { hard: Filters; clarify?: string; priceWords?: PriceWords } {
+  const priceWords: PriceWords = {};
+  function price(key: keyof PriceWords, amount: number, limit: number) {
+    if (limit < (hard[key] ?? Infinity)) {
+      hard[key] = limit;
+      priceWords[key] = amount;
+    }
+  }
   const hard: Filters = {};
   let clarify: string | undefined;
   const avoid = new Set<Allergen>();
@@ -76,7 +85,8 @@ export function discoveryConstraints(text: string): { hard: Filters; clarify?: s
       hard.max_eta = Math.min(hard.max_eta ?? limit, limit);
     } else {
       if (!Number.isSafeInteger(amount) || limit > 10_000_000) return { hard, clarify: "What is your budget in whole rupees?" };
-      hard.max_total = Math.min(hard.max_total ?? limit, limit);
+      const unit = /^\s*(?:rupees?\s+)?(?:each|per (?:item|dish|plate|serving|portion|unit)|apiece|a dish)\b/i.test(after);
+      price(unit ? "max_price" : "max_total", amount, limit);
     }
   }
   // Hinglish bounds follow the amount: "₹300 se kam" is at most ₹299, "₹300 tak" and "300 ke andar" at most ₹300.
@@ -88,7 +98,7 @@ export function discoveryConstraints(text: string): { hard: Filters; clarify?: s
     if (match[3]) {
       if (limit < 1 || limit > 240) return { hard, clarify: "What delivery time in minutes works for you?" };
       hard.max_eta = Math.min(hard.max_eta ?? limit, limit);
-    } else hard.max_total = Math.min(hard.max_total ?? limit, limit);
+    } else price("max_total", amount, limit);
   }
   const arrival = /\b(?:arriv(?:e|es|ing)\s+in|delivery\s+in)\s+(\d+)\s*min(?:ute)?s?\b/gi;
   for (const match of text.matchAll(arrival)) {
@@ -99,7 +109,7 @@ export function discoveryConstraints(text: string): { hard: Filters; clarify?: s
   if (/(?:₹\s*|\bINR\s*|\bRs\.?\s*)\d+\.\d/i.test(text)) return { hard, clarify: "What is your budget in whole rupees?" };
   if (spicyWords.test(text) && !milderWords.test(text)) hard.min_spice = 4;
   if (/\b(?:not|non)[ -]spicy\b/i.test(text)) hard.max_spice = 1;
-  return clarify ? { hard, clarify } : { hard };
+  return { hard, ...(clarify && { clarify }), ...(Object.keys(priceWords).length && { priceWords }) };
 }
 
 export function applyHardFilters(proposed: Filters, hard: Filters): Filters {
@@ -123,16 +133,21 @@ const limitKeys = ["max_eta", "max_total", "max_price", "min_spice", "max_spice"
  * words as 350 (as a total or a per-dish price) agrees, so its copy is dropped. A genuine
  * disagreement is returned so the caller asks instead of guessing.
  */
-export function reconcileLimits(parsed: Filters, proposed: Filters): { proposal: Filters } | { conflict: (typeof limitKeys)[number] } {
+export function reconcileLimits(parsed: Filters, proposed: Filters, words: PriceWords = {}): { proposal: Filters } | { conflict: (typeof limitKeys)[number] } {
   const proposal: Filters = { ...proposed };
-  const prices = [parsed.max_total, parsed.max_price].filter((value): value is number => value !== undefined);
   for (const key of limitKeys) {
     const mine = parsed[key];
     const theirs = proposal[key];
     if (theirs === undefined) continue;
-    const price = key === "max_total" || key === "max_price";
-    // Same phrase, strict-versus-inclusive rounding: keep only the parsed limit.
-    if (price && prices.some((value) => Math.abs(value - theirs) <= 1)) { delete proposal[key]; continue; }
+    if (key === "max_total" || key === "max_price") {
+      // Compare like amounts first. Only a single parsed amount can explain a
+      // duplicate model reading in the other field. Never infer strictness from proximity.
+      const source = mine !== undefined ? key : key === "max_total" ? "max_price" : "max_total";
+      if (parsed[source] === undefined) continue;
+      if (theirs !== parsed[source] && theirs !== words[source]) return { conflict: key };
+      delete proposal[key];
+      continue;
+    }
     if (mine !== undefined && mine !== theirs) return { conflict: key };
   }
   return { proposal };

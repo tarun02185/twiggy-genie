@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Offer } from "../../src/contracts/discovery";
 import { discoveryConstraints, reconcileLimits } from "../../src/ai/discovery-input";
 import { categoryQuery, foodTerms } from "../../src/ai/language";
-import { servingsHint, unmatchedDishQuery } from "../../src/ai/turn-intent";
+import { requestedFood, servingsHint, unmatchedDishQuery } from "../../src/ai/turn-intent";
 import { queryTier } from "../../src/commerce/ranking";
 
 // Regressions from the P09 official benchmark (p09-live-baseline-1). Each names the general
@@ -10,10 +10,18 @@ import { queryTier } from "../../src/commerce/ranking";
 
 describe("P09-R1 · strict 'under N' and a model reading the same words as N agree", () => {
   it("treats a one-rupee difference from strict-under rounding as the same limit", () => {
-    const parsed = discoveryConstraints("a vegetarian dinner without dairy under 350").hard;
-    expect(parsed.max_total).toBe(349);
-    expect(reconcileLimits(parsed, { max_total: 350 })).toEqual({ proposal: {} });
-    expect(reconcileLimits(parsed, { max_price: 350 })).toEqual({ proposal: {} });
+    const parsed = discoveryConstraints("a vegetarian dinner without dairy under 350");
+    expect(parsed.hard.max_total).toBe(349);
+    expect(reconcileLimits(parsed.hard, { max_total: 350 }, parsed.priceWords)).toEqual({ proposal: {} });
+    expect(reconcileLimits(parsed.hard, { max_price: 350 }, parsed.priceWords)).toEqual({ proposal: {} });
+  });
+  it("keeps inclusive and per-unit readings distinct from strict basket limits", () => {
+    const inclusive = discoveryConstraints("Find lunch within 400");
+    expect(reconcileLimits(inclusive.hard, { max_total: 401 }, inclusive.priceWords)).toEqual({ conflict: "max_total" });
+    expect(reconcileLimits({ max_total: 400 }, { max_total: 399 })).toEqual({ conflict: "max_total" });
+    expect(reconcileLimits({ max_price: 250 }, { max_total: 600 })).toEqual({ conflict: "max_total" });
+    expect(reconcileLimits({ max_total: 500, max_price: 250 }, { max_price: 500 })).toEqual({ conflict: "max_price" });
+    expect(discoveryConstraints("Lunch below 240 each, up to 450 total").hard).toEqual({ max_price: 239, max_total: 450 });
   });
   it("still asks when the two readings genuinely disagree, and keeps unrelated proposed limits", () => {
     expect(reconcileLimits({ max_total: 349 }, { max_total: 500 })).toEqual({ conflict: "max_total" });
@@ -47,6 +55,11 @@ describe("P09-R3 · a category word matches its plural cuisine", () => {
 describe("P09-R4 · a stated number of servings is remembered for the choice", () => {
   it.each([["chicken biryani for two", 2], ["masala dosa for 3 people", 3], ["biryani for four of us", 4]])("%s → %i", (text, n) => {
     expect(servingsHint(String(text))).toBe(n);
+  });
+  it("distinguishes servings from money, decimals and durations", () => {
+    expect(servingsHint("show me meals for eleven people")).toBe(11);
+    for (const text of ["for 2 hours", "for 2.50 rupees", "for 2,000", "for 20 minutes"]) expect(servingsHint(text)).toBeUndefined();
+    expect(requestedFood("show me idli for eleven people")).toMatchObject({ dish: "idli", quantity: 11 });
   });
   it.each(["something nice", "dinner for one", "make it two", "under 200 for the office", "ready in two minutes"])("%s has no servings hint", (text) => {
     expect(servingsHint(text)).toBeUndefined();
