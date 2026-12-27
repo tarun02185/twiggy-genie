@@ -1112,9 +1112,11 @@ export async function runConversation(context: ChatContext, claim: Claim, input:
     const originBefore = state.budgetOrigin;
     const parsed = fromButton ? { hard: {} as Filters } as ReturnType<typeof discoveryConstraints> : discoveryConstraints(text);
     // A limit inside a condition ("if the total stays under 500") belongs to that condition, never the budget.
-    if (hasCondition(text) || revisionIntent) delete parsed.hard.max_total;
     const deniedBudget = /\b(?:don'?t|do not|never|mat)\b.*\b(?:budget|limit|cap)\b/i.test(text.replaceAll("’", "'"));
-    if (deniedBudget) delete parsed.hard.max_total;
+    if (hasCondition(text) || revisionIntent || deniedBudget) {
+      delete parsed.hard.max_total;
+      delete parsed.hard.max_price;
+    }
     if (parsed.clarify) {
       state.hard = mergeRestrictions(state.hard, parsed.hard);
       state.pending = { kind: "restriction", question: parsed.clarify, ...expiry() };

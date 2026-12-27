@@ -75,8 +75,12 @@ describe.skipIf(!testDatabaseUrl)("P07.5 grounded conversation journeys", { time
     await owner.send("Show me something spicy and vegetarian under ₹300, no peanuts.");
     const raised = await owner.send("Increase my budget to 600");
     expect(raised.state.hard).toMatchObject({ max_total: 600, diet: "veg", avoid: ["peanut"] });
+    const denied = await owner.send("Don't set a price limit under 175 per dish");
+    expect(denied.state.hard.max_price).toBeUndefined();
+    expect(denied.state.hard).toMatchObject({ max_total: 600, avoid: ["peanut"] });
     const perItem = await owner.send("Keep it below 250 per item");
     expect(perItem.state.hard).toMatchObject({ max_total: 600, max_price: 249 });
+    expect(perItem.last.assistant_text).toContain("I'll only suggest dishes up to");
     const removed = await owner.send("Forget the earlier price limit");
     expect(removed.state.hard.max_total).toBeUndefined();
     expect(removed.state.hard.max_price).toBeUndefined();
