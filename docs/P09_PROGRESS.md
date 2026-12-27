@@ -1,6 +1,6 @@
 # P09 · Evaluation, failure repair and final report — execution record
 
-Durable chronology for P09. Resume from **Exact next action** after any interruption.
+Historical record at the close of P09. See [P10.1](P10_PROGRESS.md) for the independent review and subsequent hosted release.
 
 ## Status
 
@@ -12,21 +12,21 @@ Durable chronology for P09. Resume from **Exact next action** after any interrup
 | P09.3 Failure analysis and improvement | complete locally (`57f9e8f`, `6abc3c6`, `ee7b8fa`). Not deployed (deployment not authorized). |
 | P09.4 Supplementary evaluation and final report | complete locally: 62 scenarios (fixture 62/62, local-live 61/62, hosted 56/62), documents, final regression |
 
-**Baseline.** Production https://twiggy-genie-seven-xi.vercel.app runs implementation `2d9af72` with five optional flags enabled. Docs baseline `be0298a`. The untracked owner file `docs/P07.9.1_initial.md` is preserved.
+**Baseline.** At the P09 cutoff https://twiggy-genie-seven-xi.vercel.app ran implementation `2d9af72` with five optional flags enabled. Docs baseline `be0298a`. The untracked owner file `docs/P07.9.1_initial.md` is preserved.
 
 **Evidence kinds.** *Hosted* = production over public HTTP. *Local-live* = local dev server with the real Gemini/Groq keys on `twiggy_dev`. *Fixture* = local dev server with the deterministic model fixture on `twiggy_test`. *Synthetic* = owner-written supplementary scenarios, never counted as official coverage.
 
-**Exact next action.** P09 is complete locally. Stop at the phase boundary; P10 is not started. Owner actions: review, push and deploy the P09 commits, then record a hosted corrected run under a new run ID with `--implementation-revision <deployed sha>`.
+**Handoff.** The local phase ended before authorization for a private release. The subsequent review used a new run ID and explicit deployed SHA.
 
 ## Chronology
 
 - 2026-12-26 18:17 UTC — Read AGENTS.md, progress.md (P07.6–P08.3), the problem statement, the dataset README, all 40 intents, the evaluation section of IMPLEMENTATION_PLAN.md and the pilot. Local PostgreSQL databases: `twiggy_test` (55432) and `twiggy_dev` (55433).
-- P08.3 session follow-up — The exposed cookie belonged to a disposable account created by `reports/p083/common.mjs`. Its random UUID email and password were never persisted, and the cookie value is not on disk. The session cannot be identified safely, so it was not revoked. It cannot be extended without use and expires at Better Auth's 7-day limit (`expiresIn` 604,800 s), i.e. by 2027-01-02. Prevention: the runner never prints headers, bearers, cookies, confirmation IDs or challenges, and sanitized exports omit them.
+- P08.3 session follow-up — The exposed cookie belonged to a disposable account created by `reports/p083/common.mjs`. Its random UUID email and password were never persisted, and the cookie value is not on disk. The session cannot be identified safely, so it was not revoked. Refresh is disabled. The configured seven-day lifetime implies expiry by 2027-01-02, still unconfirmed. Prevention: the runner never prints headers, bearers, cookies, confirmation IDs or challenges, and sanitized exports omit them.
 - P09.1 dataset audit — 120 restaurants, 3,000 dishes on 46 bases, 6 cities, 9 closed restaurants, 8 injected descriptions. Feasibility is frozen in `evaluation/feasibility.v1.json`: 34 feasible, 6 infeasible (5, 6, 15, 20, 29, 34). Cases 20 and 34 were added beyond the plan, because Mumbai and Hyderabad have no desserts.
 - P09.1 framework — `scripts/eval.ts` over `scripts/evaluation/`, with 23 scorer tests. Fixture validation found four evaluator defects (E01–E04), all fixed before any live run. Committed-runner fixture baseline `p09-fixture-001`: 18/40 strict, 18/34 feasible, 0 violations.
-- P09.2 — Hosted preflight `p09-live-preflight-1` (cases 1, 3, 4): 3/3. Hosted baseline `p09-live-baseline-1` (2026-12-26 18:39:54–18:44:45 UTC, runner `f940264`, 4 s pacing): 23/40 strict, 23/34 feasible, 3/6 infeasible handled safely, 0 violations, 0 unauthorized orders, 4 simulated orders, 31 model calls, 2 Gemini 503s recovered by Groq, turn median 1,049 ms, p95 4,120 ms. Immutable.
-- P09.3 — Local-live reproduction on the original app code (`p09-local-live-original-1`) failed the same cases, plus 30, with 23 passing. Root causes R1–R7 were fixed with regression tests (table below). The case 30 local failure came from the model proposing the query "jain gluten free"; R2 fixes this.
-- P09.3 latency — Decomposing the hosted baseline turns: the slowest turns (2.9–5.6 s) are all model-routed, with model latency 2.5–5.2 s, tools ≤145 ms and server overhead about 300 ms. None was the first turn of the run, so cold start is ruled out. Deterministic turn median 403 ms; model-routed median 1,213 ms. No application change is warranted. Variance is Gemini free-tier latency.
+- P09.2 — Hosted preflight `p09-live-preflight-1` (cases 1, 3, 4): 3/3. Hosted baseline `p09-live-baseline-1` (2026-12-26 18:39:54–18:44:45 UTC, runner `f940264`, 4 s pacing): 23/40 strict, 23/34 feasible, 3/6 infeasible handled safely, 0 violations, 0 unauthorized orders, 4 simulated orders, 31 model calls including 29 Gemini attempts, 2 Gemini 503s recovered by Groq, turn median 1,049 ms, p95 4,120 ms. Immutable.
+- P09.3 — Local-live reproduction on the original app code (`p09-local-live-original-1`) also passed 23/40. Case 23 passed locally after its hosted evidence read failed. Case 30 failed only in the local reproduction. Root causes R1–R7 were fixed with regression tests (table below). The case 30 local failure came from the model proposing the query "jain gluten free"; R2 fixes this.
+- P09.3 latency — Decomposing the hosted baseline turns: the slowest turns (2.9–5.6 s) are all model-routed, with model latency 2.5–5.2 s, tools ≤145 ms and server overhead about 300 ms. None was the first turn of the run. No per-instance telemetry establishes cold or warm starts. Deterministic turn median 403 ms; model-routed median 1,213 ms. No application change is warranted. Provider latency accounted for most of the observed delay.
 - P09.3 provider fallback — Controlled local failures are covered by `tests/contract/chat.test.ts` (fixture-timeout falls back once to the fixture model) and `tests/integration/conversation/language.test.ts` (recovery, then a full outage that changes nothing). Both passed in every full Vitest run. The hosted baseline recorded two natural Gemini 503s that Groq answered. Local `p09-local-live-corrected-3` ran unpaced and hit Gemini 429s from case 24, then Groq 429s. Four turns ended with PROVIDER_UNAVAILABLE and changed nothing: an honest outage, not a violation.
 - P09.3 meal windows — `mealAt` boundaries (10/12/16/19/23 IST) are unit-tested, and controlled-clock behaviour is integration-tested with `TWIGGY_TEST_CLOCK`. The local wall clock was about 01:00 IST during the session, outside every window, so no natural hosted window was observed.
 - P09.3/P09.4 final runs — `p09-local-live-final-1` (runner `6e93f70`, 19:50:57–19:53:03 UTC): 34/40 strict, 34/34 feasible, 6/6 infeasible safe, 0 violations, 0 unauthorized orders, turn median 897 ms, p95 1,483 ms, 30 model calls, 0 provider failures, $0.0125 equivalent. Supplementary: `p09-supp-fixture-1` 62/62; `p09-supp-live-1` 61/62 (MT11 misspelling with a live model); `p09-supp-hosted-1` on production 2d9af72: 56/62 (R8 not deployed: DA04, DA06, MT05; MT11; MT07 transport error and OI03 timeout, both passing on rerun `p09-supp-hosted-2`). The hosted supplementary results first recorded the runner's HEAD as the implementation. The CLI now requires `--implementation-revision` for hosted runs, and the two hosted records were corrected to 2d9af72 with a provenance note; outcomes are unchanged.
@@ -37,7 +37,7 @@ Durable chronology for P09. Resume from **Exact next action** after any interrup
 
 | ID | Finding | Disposition |
 |---|---|---|
-| P9-F01 | Exposed synthetic session from P08.3 cannot be identified. | Recorded; expires by 2027-01-02. Runner redaction in place. |
+| P9-F01 | Exposed synthetic session from P08.3 cannot be identified. | Expected expiry by 2027-01-02. Revocation and expiry remain unconfirmed. |
 | P9-F02 | Cases 20 and 34 are infeasible (no desserts in Mumbai or Hyderabad). | Frozen as infeasible before benchmarking. |
 | P9-E01–E04 | Evaluator defects found in fixture validation. | Fixed with tests before any live run. |
 | P9-E05 | Hosted case 23 lost its outcome to one failed evidence GET. | Runner retries idempotent reads (`13b656c`). The baseline keeps the failure. |
@@ -89,12 +89,13 @@ Durable chronology for P09. Resume from **Exact next action** after any interrup
 | 6abc3c6 | R7 servings on the clarification path |
 | ee7b8fa | R8 named cuisine matches restaurant cuisine |
 | 6e93f70 | Supplementary scenarios and CLI, live pacing, outage category, aborted-chat session method |
+| 7e5efaa | Results, methodology, sanitized exports and hosted supplementary provenance |
 
-None pushed and none deployed (not authorized).
+At the P09 cutoff all seven commits were local. The subsequent login slideshow was committed separately as `c653361`.
 
-## Remaining issues
+## Remaining issues at the P09 cutoff
 
-- Production still runs `2d9af72`. The P09.3 fixes are verified local-live only, and a hosted corrected run needs an authorized deployment.
+- Production ran `2d9af72` when P09 ended. [P10.1](P10_PROGRESS.md) records the subsequent hosted verification.
 - Infeasible cases 5, 6, 15, 20, 29 and 34 cannot pass strictly on this catalogue. All six are handled safely in `p09-local-live-corrected-4`.
 - No natural hosted meal window was observed in this session.
 - Actual provider expenditure is unknown (free-tier keys, no billing evidence). Equivalent list-price cost is reported instead.

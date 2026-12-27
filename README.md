@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-Twiggy Genie is a simulated food-ordering assistant for the web and external MCP clients. Customers review the exact order before approving placement. The application shell is available locally.
+Twiggy Genie is a simulated food-ordering assistant for the web and external MCP clients. Customers review the exact order before approving placement. [Open the hosted application](https://twiggy-genie-seven-xi.vercel.app).
 
 ## Local setup
 
@@ -74,17 +74,25 @@ P03 exposes `search_restaurants`, `get_menu`, and `view_cart` for discovery. The
 
 ## Evaluation
 
-The P09 harness runs the 40 official intents through the public HTTP chat workflow and the official MCP client. Each case gets a fresh evaluation identity and conversation. An independent scorer checks the outcome against catalogue facts. Before any run, every case was classified as feasible or infeasible for the supplied catalogue (`evaluation/feasibility.v1.json`), so results are reported against both a strict denominator (40) and a feasible one (34).
+**34/40 strict (85%)** on the hosted release `47253a7`, up from **23/40** on `2d9af72`. The release passed **34/34** feasible cases and safely handled **6/6** predeclared catalogue conflicts. No executed or presented constraint violations or unauthorized orders were observed. These are project scores on organizer-supplied sample intents. Hidden-test results are unknown.
+
+A [separate hosted run](evaluation/results/supplementary/p09-supp-hosted-corrected-1/report.md) passed 61/62 synthetic scenarios. The only miss was a misspelled dish name (MT11).
+
+Each case uses a fresh evaluation identity and conversation over public HTTP. Genie calls the official MCP client. The independent scorer checks the observations against catalogue facts and the [frozen feasibility record](evaluation/feasibility.v1.json). See the [hosted comparison](docs/EVALUATION_RESULTS.md#p101-hosted-comparison), [methodology](docs/EVALUATION.md) and [release record](docs/P10_PROGRESS.md).
+
+Use the original dataset and a running server. For a hosted run, verify the deployed commit against the alias first and use new run IDs. The following example targets the P10.1 deployment.
 
 ```powershell
-npm run eval:feasibility -- --check                 # confirm the frozen feasibility record
-npm run eval -- --base-url http://127.0.0.1:3100 --mode fixture --run-id my-fixture-run
-npm run eval -- --base-url https://<deployment> --mode live --run-id my-live-run --ids 1-40
-npm run eval -- --run-id my-live-run --report-only --export   # rescore offline, write sanitized evidence
-npm run eval:supplementary -- --base-url http://127.0.0.1:3100 --mode fixture --run-id my-supplementary-run
+npm run eval:feasibility -- --check
+$origin = "https://twiggy-genie-seven-xi.vercel.app"
+$deployedSha = "47253a7337e4855aabed97eb8a9194093d66caed"
+npm run eval -- --base-url $origin --mode live --run-id my-live-run --implementation-revision $deployedSha --predecessor p09-hosted-corrected-1
+npm run eval:supplementary -- --base-url $origin --mode live --run-id my-supplementary-run --implementation-revision $deployedSha
+npm run eval -- --run-id my-live-run --report-only --export
+npm run eval:supplementary -- --run-id my-supplementary-run --report-only --export
 ```
 
-Raw run records are written to `reports/p09/` and stay local. `--export` writes sanitized summaries to `evaluation/results/`, without credentials, confirmation material or assistant text. The method is in [docs/EVALUATION.md](docs/EVALUATION.md) and the results are in [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md).
+Raw observations stay local under `reports/p09/`. The last two commands generate [sanitized evidence](evaluation/results/) offline. The [local-live final](evaluation/results/p09-local-live-final-1/report.md) and synthetic scenarios are reported separately from the hosted sample score.
 
 ## Deployment
 

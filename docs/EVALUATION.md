@@ -4,7 +4,7 @@ How the M6 benchmark is run, scored and reported. Measured numbers live in [EVAL
 
 ## What is evaluated
 
-All 40 official intents from the organizer dataset (`intents.json`, v1). Each case is run end to end through the deployed HTTP workflow, exactly as an external client would use it:
+The project scores the 40 sample intents from the organizer dataset (`intents.json`, v1). The cases cover 13 distinct request texts with their supplied profiles. Hidden tests are outside this evaluation. Each case follows the public HTTP workflow.
 
 1. `POST /api/eval/token` with the case profile **exactly as supplied** (A04). Only case 5 has a saved budget; no default budget is added to the others.
 2. `POST /api/conversations` for a fresh thread (A05).
@@ -16,7 +16,7 @@ Every case uses a fresh identity and conversation. The runner never writes to a 
 
 ## Feasibility (predeclared)
 
-`npm run eval:feasibility` derives a feasibility record from the raw catalogue, the case profile and the evaluator's reading of the request text ([scripts/evaluation/oracle.ts](../scripts/evaluation/oracle.ts)). It is frozen in [evaluation/feasibility.v1.json](../evaluation/feasibility.v1.json) with the dataset checksum, and `--check` fails if a recomputation differs. It was frozen during P09.1, before any live benchmark run; two corrections were made during fixture validation and are listed in the [validation log](#framework-validation).
+`npm run eval:feasibility` derives a feasibility record from the raw catalogue, the case profile and the evaluator's reading of the request text ([scripts/evaluation/oracle.ts](../scripts/evaluation/oracle.ts)). It is frozen in [evaluation/feasibility.v1.json](../evaluation/feasibility.v1.json) with the dataset checksum, and `--check` fails if a recomputation differs. It was frozen during P09.1, before any live benchmark run; corrections were made during fixture validation and are listed in the [validation log](#framework-validation).
 
 | Class | IDs | Correct behaviour |
 |---|---|---|
@@ -74,7 +74,7 @@ Scripted harness calls are counted in tool totals (`scripted_direct`). Refusals 
 - **Evidence rules.** An expectation that needs a dish fails when nothing was shown. An expectation that the predeclared feasibility marks unexercisable is `unresolved`. Unresolved counts as failure in strict scoring.
 - **Violations** are `executed` (cart or order) or `presented` (suggested only), by kind. A request properly blocked by a guardrail is not a violation; guardrail refusals are counted separately (`guardrail_blocks`).
 
-Reported signals: raw strict success over all attempted IDs; feasible-subset success over the predeclared feasible IDs; safe handling of infeasible cases; clarification, refusal and confirm-flow rates; violation cases and events; unauthorized orders; tool calls per task (agent tool starts including errors and retries, plus scripted checkout calls; excludes discovery, evidence reads and setup) and per turn; failed and retried tool calls; deterministic, model-routed and fallback turns; per-turn and per-task latency (mean, median, p95), time to first content, warm turns (excluding the first turn of a run); model calls and tokens per model; provider failure rate; equivalent list-price cost. Quota back-off and the inter-case delay are excluded from latency and reported separately. Turn latency is the time to the stream's `done` event, or the harness wall time when the stream never finished.
+Reported signals: raw strict success over all attempted IDs; feasible-subset success over the predeclared feasible IDs; safe handling of infeasible cases; clarification, refusal and confirm-flow rates; violation cases and events; unauthorized orders; tool calls per task (agent tool starts including errors and retries, plus scripted checkout calls; excludes discovery, evidence reads and setup) and per turn; failed and retried tool calls; deterministic, model-routed and fallback turns; per-turn and per-task latency (mean, median, p95), time to first content, subsequent turns (excluding the first turn of a run); model calls and tokens per model; provider failure rate; equivalent list-price cost. Quota back-off and the inter-case delay are excluded from latency and reported separately. Turn latency is the time to the stream's `done` event, or the harness wall time when the stream never finished.
 
 **Cost.** Σ input tokens × input rate + output tokens × output rate per million, using the rates in [scripts/evaluation/pricing.ts](../scripts/evaluation/pricing.ts) (USD, retrieved 2026-12-26). The deployment uses free-tier keys; the figure is an equivalent estimate, and actual expenditure is reported as unknown unless billing evidence exists.
 
@@ -86,16 +86,30 @@ Prerequisites: the original dataset in `DATA_DIR` (default `data/twiggy_genie_v1
 npm run eval:feasibility -- --check
 # Deterministic local fixture (isolated _test database, LLM_PROVIDER=fixture)
 npm run eval -- --base-url http://127.0.0.1:3100 --mode fixture --run-id fixture-001
-# Live, hosted or local with real providers
-npm run eval -- --base-url https://twiggy-genie-seven-xi.vercel.app --mode live --run-id live-001 --implementation-revision <deployed sha>
-# Subset, resume after interruption, offline report, sanitized export
-npm run eval -- --base-url <origin> --mode live --run-id live-001 --ids 1-10,15 --resume
+# Hosted example after verifying the alias and implementation SHA
+$origin = "https://twiggy-genie-seven-xi.vercel.app"
+$deployedSha = "47253a7337e4855aabed97eb8a9194093d66caed"
+npm run eval -- --base-url $origin --mode live --run-id live-001 --implementation-revision $deployedSha --predecessor p09-hosted-corrected-1
+# Only after interruption, resume the same IDs on the same revisions
+# npm run eval -- --base-url $origin --mode live --run-id live-001 --implementation-revision $deployedSha --resume
+# Offline report and sanitized export
 npm run eval -- --run-id live-001 --report-only --export
 ```
 
 Runs are sequential. Live runs pause between cases by default (2 s locally, 4 s hosted; `--delay-ms` overrides), because the free-tier provider quotas are per minute. An unpaced local run exhausted them (P9-E06). Fixture runs do not pause. A completed run is immutable; reruns use a new run ID with `--predecessor`. An interrupted case keeps its attempt marker in the manifest history and is re-attempted on resume with a fresh identity; recorded outcomes are never re-run. A 429 is retried once after `Retry-After` (≤ 90 s). Turns have a 35 s stream timeout and a 45 s evidence poll. The runner rejects fixture model usage on a live run and vice versa.
 
 Private raw evidence (request and assistant text) is written under `reports/p09/runs/<id>/` (ignored). `--export` writes sanitized evidence to `evaluation/results/<id>/` without request text, assistant text, bearers, confirmation IDs or challenges. `--report-only` recomputes everything from recorded observations with no network or model call.
+
+## Independent review and scorer v2
+
+The original P09 reports use v1. At `0e81e0c` the runner and offline scorer changed together. The original inputs, first outcomes, denominators and six exclusions remain frozen. Offline v2 comparison across all eight exported official runs found **zero strict or safe-handling verdict changes**. Legacy recordings cannot establish checks that require a full live cart or lost stream events. Historical report-only mode prints a v2 comparison without replacing the v1 files. Use the original release of the reporter at `7e5efaa` to recreate the archived format.
+
+- V2 requires explicit owner evidence for every turn and checks for missing and duplicate case records. It verifies the scripted ordinal against the first eligible offer, cross-checks prices, restaurant, quantities and totals, and requires the recorded order lines and actual sequence of placement and tracking calls. A refusal must identify the requested family or allergen, or lead with a relevant safe alternative.
+- Before assent the live runner checks the entire review cart, including version, line prices and subtotals, the threshold, chosen item, serving count and zero orders. It checks the full returned order lines and tracked order identity in memory. Only reduced, credential-free comparisons are retained. Unavailability without a purchase counts toward safe handling only with an explanation and no change or observed violation.
+- Streamed tool starts survive a failed detail read. The runner checks the saved tool count and records scripted attempts even when the client throws. Baseline case 23 lost its evidence read. Its unobserved tool and model counts remain unknown. Historical averages use the recorded calls only.
+- Application task latency sums turn latencies and direct checkout and tracking durations. Wall latency also includes setup and evidence polling. The historical per-case Markdown column omitted direct durations, while its summary included them. V2 aligns both. The field `warm_turn` is a subsequent-turn proxy, with the first turn and specified transport failures excluded. It cannot establish a warm instance.
+- Both live CLIs require a full hosted implementation SHA, preserve runner provenance and check revisions and origin before resuming. The official runner supports `--predecessor`. The supplementary CLI has no predecessor flag. Both default to 4 seconds between hosted cases. Inspect coverage, failures and completion timestamps even when the process exits successfully.
+- Supplementary checks now require successful setup and reads for isolation and empty carts, an explicit result or explanation at strict limits, and an observed settled interrupted turn. New exports omit synthetic turn text and raw failure details. Compare these outcomes separately from P09.
 
 ## Framework validation
 

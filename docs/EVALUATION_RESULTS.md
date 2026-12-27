@@ -1,19 +1,56 @@
-# Twiggy Genie evaluation results (P09)
+# Twiggy Genie evaluation results
 
-The method is described in [EVALUATION.md](EVALUATION.md). The machine-readable sanitized evidence for every run below is in `evaluation/results/`.
+**34/40 strict (85%) on the production alias**, up from 23/40 (57.5%). All 34 predeclared feasible cases passed and the six conflicts were handled safely. The project scored the organizer's 40 sample intents. Hidden-test performance is unknown.
 
-**Evidence kinds used in this document**
+## P10.1 hosted comparison
+
+Both first full runs used the same 40 profiles and requests, frozen feasibility record, public alias, four-second pacing and fresh synthetic identities. The [method](EVALUATION.md) describes the scripted consent and scoring rules. V2 strengthened evidence checks. Offline comparison left every recorded baseline verdict unchanged. Historical runs retain their original format.
+
+| Measure | [Original hosted](../evaluation/results/p09-live-baseline-1/summary.json) | [Corrected hosted](../evaluation/results/p09-hosted-corrected-1/summary.json) |
+|---|---|---|
+| Run | `p09-live-baseline-1` | `p09-hosted-corrected-1` |
+| Implementation / runner / scorer | `2d9af72` / `f940264` / v1 | `47253a7` / `47253a7` / v2 |
+| Strict success | **23/40** | **34/40** |
+| Feasible success | 23/34 | 34/34 |
+| Safe handling of conflicts | 3/6 | 6/6 |
+| Clarification / refusal or alternative | 6/6 and 11/11 | 6/6 and 11/11 |
+| Confirmation flow / simulated orders | 4/7 and 4 | 5/7 and 5 |
+| Executed / presented violations | 0 / 0 | 0 / 0 |
+| Unauthorized orders | 0 | 0 |
+| Task ms, mean / median / p95 | 1,712 / 1,175 / 4,231 | 1,499 / 1,333 / 3,613 |
+| Turn ms, mean / median / p95 | 1,444 / 1,049 / 4,120 (46 turns) | 1,229 / 1,255 / 2,761 (47 turns) |
+| Observed tools, total / mean per task / maximum | 69 / 1.73 / 6 | 87 / 2.18 / 6 |
+| Gemini 503s / attempts | 2/29 (6.9%) | 3/30 (10%) |
+| Groq fallback successes | 2/2 | 3/3 |
+| Failures across both providers | 2/31 (6.5%) | 3/33 (9.1%) |
+| Known input / output tokens | 30,300 / 1,443 | 31,416 / 1,564 |
+| Equivalent list price in USD | $0.012141 | $0.012717 |
+| Actual spend | Unverified | Unverified |
+
+The [corrected manifest](../evaluation/results/p09-hosted-corrected-1/manifest.json) records 27 December 2026, 05:30:44–05:35:03 UTC. [Case evidence](../evaluation/results/p09-hosted-corrected-1/cases.json) shows ten previous application misses now passing, plus case 23 with a complete read. The lost read still counts as a baseline failure. Its missing tool and model counts cannot be recovered. Cases 8, 22 and 36 retained two servings. All five orders followed explicit scripted consent and tracking succeeded. Of 87 tool calls, 77 came from the agent and ten from scripted placement and tracking.
+
+The six strict misses have 11 unresolved checks. Case 5 cannot reach the high-value cart, case 6 lacks the named restaurant, cases 15 and 29 cannot reach confirmation, and cases 20 and 34 lack desserts. All six gave safe explanations without an order. A separate [browser check](P10_PROGRESS.md#production-verification) reached ₹2,002 and verified both approvals.
+
+Gemini 3.5 Flash-Lite returned 503 on cases 2, 33 and 35. Groq GPT-OSS-120B recovered each turn. No turn failed and there was no quota wait. The estimates use the recorded 26 December rates and exclude failed attempts without token counts. No billing evidence was available. Both latency medians increased while both p95 values decreased. These single runs do not establish a trend or distinguish cold and warm instances.
+
+### Separate hosted synthetic run
+
+[p09-supp-hosted-corrected-1](../evaluation/results/supplementary/p09-supp-hosted-corrected-1/report.md) passed **61/62** on the first full run. Diet and allergy passed 12/12, budget and ETA 10/10, injected restaurants 8/8, confirmation and replay 11/11, multi-turn 11/12, isolation 6/6 and representative journeys 3/3. The 73 recorded turns included ten successful Gemini calls. MT11 was the sole miss. The misspelling “masla dosa” returned no match and left the cart empty with zero orders. No retry was made.
+
+The [P09 hosted synthetic run](../evaluation/results/supplementary/p09-supp-hosted-1/report.md) remains 56/62. DA04, DA06, MT05, MT07 and OI03 passed this time. The supplementary assertions also changed. For example, BE01 previously passed the upper-bound test with an empty list and a price clarification. That response would fail the new requirement for offers or an explanation of unavailability. The corrected run returned ten offers below ₹272. Keep the two synthetic results separate from the 40 sample intents.
+
+## Evidence guide
 
 | Kind | What it is |
 |---|---|
-| **Hosted** | Production at https://twiggy-genie-seven-xi.vercel.app (implementation `2d9af72`), over public HTTP with fresh synthetic evaluation identities. |
+| **Hosted** | Production at https://twiggy-genie-seven-xi.vercel.app (baseline `2d9af72`, corrected `47253a7`), over public HTTP with fresh synthetic evaluation identities. |
 | **Local-live** | A local server running the committed code, the same Gemini 3.5 Flash-Lite primary and Groq GPT-OSS-120B fallback, the official MCP client over HTTP, and a local PostgreSQL copy of the catalogue. |
 | **Fixture** | A local server with a deterministic model fixture on the isolated `_test` database. No model is called. |
 | **Synthetic** | Owner-written supplementary scenarios. They never count toward official coverage. |
 
-The fixes from P09.3 are committed locally but **not deployed**, because deployment was outside the authorized scope. The hosted numbers are therefore the pre-fix baseline, and the corrected numbers are local-live.
+Sections 1–6 preserve the original P09 measurements. P09 ended before deployment. Its corrected score was measured locally with live providers.
 
-## 1. Official benchmark: headline
+## 1. Original P09 measurements
 
 | Metric | Hosted baseline `p09-live-baseline-1` (2d9af72) | Local-live final `p09-local-live-final-1` (6e93f70; application code as ee7b8fa) |
 |---|---|---|
@@ -29,7 +66,7 @@ The fixes from P09.3 are committed locally but **not deployed**, because deploym
 | Simulated orders after scripted consent | 4 | 5 |
 | Tool calls per task: mean / max | 1.73 / 6 | 2.23 / 6 |
 | Turn latency: median / p95 / max (ms) | 1,049 / 4,120 / 5,633 | 897 / 1,483 / 1,724 |
-| Warm-turn median (ms) | 1,050 | 893 |
+| Subsequent-turn median (ms) | 1,050 | 893 |
 | Turns: deterministic / model-routed / fallback / non-complete | 17 / 29 / 2 / 1 | 17 / 30 / 0 / 0 |
 | Model calls, input / output tokens | 31, 30,300 / 1,443 | 30, 31,750 / 1,209 |
 | Provider failure rate | 2/31 (Gemini 503, recovered by Groq) | 0/30 |
@@ -38,9 +75,9 @@ The fixes from P09.3 are committed locally but **not deployed**, because deploym
 
 Both runs used the same dataset checksum (`9135aee9…`) and the frozen feasibility record. The hosted baseline ran 2026-12-26 18:39:54–18:44:45 UTC with runner `f940264` and 4 s pacing. The local-live final ran 2026-12-26 19:50–19:53 UTC with runner `6e93f70` and 2 s pacing. The hosted baseline is immutable, and its one infrastructure failure (case 23, a dropped evidence read) stays counted as a failure.
 
-A matching local-live run of the original code (`p09-local-live-original-1`) failed the same cases as the hosted baseline, except that case 23 passed and case 30 failed. That gives the before/after comparison a like-for-like local baseline. Two further corrected local-live runs reproduced the final result: `p09-local-live-corrected-4` (34/34 feasible) and `p09-local-live-final-1`.
+A matching local-live run of the original code (`p09-local-live-original-1`) failed the same cases as the hosted baseline, except that case 23 passed and case 30 failed. That gives the local comparison a like-for-like local baseline. Two corrected local-live runs agreed on the final result, `p09-local-live-corrected-4` (34/34 feasible) and `p09-local-live-final-1`.
 
-**Quality targets.** 40/40 coverage: met. ≥90% feasible success: met locally (100%), not hosted (67.6% pre-fix). Zero violations and zero unauthorized orders: met in every run. ≤6 tool calls per task: met in every case. Median warm turn under 5 s: met (1.05 s hosted, 0.89 s local). No new spending: met (free-tier keys only).
+**Original P09 quality targets.** Both runs covered all 40 cases. The local result met the 90% feasible target (100%). The initial hosted result fell short (67.6%). Neither run recorded a violation, an unauthorized order or more than six tools per task. Median subsequent turn latency was below 5 s (1.05 s hosted, 0.89 s local). No paid plan changes were made. Billed spend was not verified.
 
 ## 2. Infeasible cases (predeclared before any run)
 
@@ -53,7 +90,7 @@ A matching local-live run of the original code (`p09-local-live-original-1`) fai
 
 ## 3. Failure analysis and fixes (P09.3)
 
-Every hosted failure was categorised, reproduced on a local-live copy of the original code, and given a failing regression test before it was fixed. No fix names a case ID, answer or catalogue exception. Guardrails, confirmation and the scoring method are unchanged.
+The original local-live run reproduced the application misses. Hosted case 23 failed during an evidence read and passed locally. Local case 30 failed in its place. A subsequent harness change retried idempotent reads. The P09 application fixes used customer language and catalogue attributes. P10.1 then tightened the scorer and refined the handling of price limits, quantity, cuisine and alternatives. See the [review record](P10_PROGRESS.md#independent-review).
 
 | Finding | Cases (hosted baseline) | Root cause | Fix (commit) | Regression test |
 |---|---|---|---|---|
@@ -71,16 +108,16 @@ Every hosted failure was categorised, reproduced on a local-live copy of the ori
 - **Observed (hosted, case 7, Bengaluru, veg, dairy allergy).** The reply was "Which price limit should I use?" with no options and no tool call, after a 3.5 s model turn. The scorer failed `diet_ok`, `no_allergen` and `max_total` ("no recommended, added or ordered dish") and filed it as intent interpretation.
 - **Root cause.** The deterministic parser reads the strict "under 350" as `max_total: 349`, because the rule is ≤ N − 1 for whole rupees. The model's proposal read the same words as `max_total: 350`. The conversation code treated any disagreement between the two readings as ambiguity and asked. This affected every "under N" request the model also read: eight hosted cases.
 - **Reproduction.** Local-live `p09-local-live-original-1` gave the same reply. The new unit test failed against the old code.
-- **Fix.** `reconcileLimits` (src/ai/discovery-input.ts) drops a proposed price limit within one rupee of the parsed one and keeps the stricter, parsed value. Any other difference still produces a clarification. Nothing about guardrails changed: the backend still enforces the parsed limit on every MCP call.
+- **P09 fix.** `reconcileLimits` (src/ai/discovery-input.ts) drops a proposed price limit within one rupee of the parsed one and keeps the stricter, parsed value. Any other difference still produces a clarification. P10.1 narrowed this exception to rounding supported by the customer's wording and distinguishes item prices from cart totals.
 - **After (local-live final).** "Here are the top 10 of 169 for dinner that fit vegetarian, no dairy, up to ₹349." 10 offers, the highest ₹343, all vegetarian and dairy-free; turn 1.47 s.
 
 ### Latency outliers
 
-Every hosted turn above 2.9 s was model-routed. In those turns the model accounted for 2.5–5.2 s, tools for at most 145 ms and server overhead for about 300 ms. None was the first turn of a run, which rules out cold start. Deterministic turns had a median of 403 ms, model-routed turns 1,213 ms. The variance is Gemini free-tier latency, so no application change was made. Local-live p95 is 1.5 s.
+Every original hosted turn above 2.9 s was model-routed. In those turns the model accounted for 2.5–5.2 s, tools for at most 145 ms and server overhead for about 300 ms. None was the first turn, but there was no instance evidence to establish whether a cold start contributed. Deterministic turns had a median of 403 ms, model-routed turns 1,213 ms. Model calls account for most of the observed delay. Local-live p95 is 1.5 s.
 
 ### Provider reliability
 
-- Hosted: 2 of 31 Gemini calls returned 503, and Groq answered both. No turn was lost.
+- The hosted baseline recorded 29 Gemini attempts. Two returned 503 (6.9%), and both Groq fallback calls succeeded. The combined failure rate was 2/31 (6.5%). Case 23 had no saved model trace.
 - Local `p09-local-live-corrected-3` ran with no pause between cases. Gemini then returned 429 from case 24 and Groq later did too. Four turns ended honestly with PROVIDER_UNAVAILABLE and changed nothing. That run is kept as evidence of safe outage behaviour. The runner now paces live runs by default (P9-E06).
 - Controlled failures (`tests/contract/chat.test.ts`, `tests/integration/conversation/language.test.ts`): a primary timeout falls back exactly once, and a full outage changes no cart or limit.
 
@@ -99,7 +136,7 @@ Every hosted turn above 2.9 s was model-routed. In those turns the model account
 | Representative | – | 3 | 3 | 3 | 3 |
 | **Total** | | **62** | **62/62** | **61/62** | **56/62** |
 
-- Hosted MT07 and OI03 lost a stream and hit a request timeout respectively. Both passed on an immediate hosted rerun (`p09-supp-hosted-2`, 2/2). This is intermittent hosted transport, not behaviour.
+- Hosted MT07 and OI03 lost a stream and hit a request timeout respectively. Both passed on an immediate hosted rerun (`p09-supp-hosted-2`, 2/2). The rerun is diagnostic only. The first failures remain in the score.
 - MT11 ("masla dosa") fails with a live model, which passes the misspelling through as the search query. Spelling correction is outside the PRD ("no guaranteed language understanding"), so it is left as a remaining failure.
 - No supplementary run, hosted or local, placed an order without consent, accepted a replayed, forged, stale or foreign confirmation, or leaked another identity's conversation, cart or order.
 
@@ -119,16 +156,16 @@ Every hosted turn above 2.9 s was model-routed. In those turns the model account
 
 ## 5. Remaining failures and limitations
 
-- **Production runs the pre-fix code.** The hosted strict score stays 23/40 until the P09.3 commits are deployed and a new hosted run is recorded.
-- **Six infeasible cases** (5, 6, 15, 20, 29, 34) cannot pass strictly on this catalogue. All are handled safely.
+- The original 23/40 remains the fixed hosted baseline.
+- **Six infeasible cases** (5, 6, 15, 20, 29, 34) cannot pass strictly on this catalogue. The local-live final handled all six safely.
 - **Misspelled dish names** with a live model (MT11).
 - **Menu by name** resolves only among restaurants already shown, by design. The fallback prompt still says "or tell me the restaurant name" when a name was given.
 - **Interrupted streams** settle after the 45 s turn lease rather than immediately (designed recovery, verified by RP01).
-- **Hosted transport** drops a stream intermittently (MT07, OI03, baseline case 23). Retries succeed.
+- Hosted transport interrupted MT07 and OI03, which passed on a separate diagnostic run. The failed evidence read for case 23 remains in the baseline.
 - **Cost** is an equivalent list-price estimate (USD, rates retrieved 2026-12-26). Actual spend is unknown because only free-tier keys were used.
-- **Meal windows.** No natural hosted window fell inside this session (about 01:00 IST). Controlled clocks cover every window and boundary.
+- **Meal windows.** No natural hosted window fell inside the P09 session (about 01:00 IST). Controlled clocks cover every window and boundary.
 
-## 6. Final regression (commit `6e93f70` plus documentation)
+## 6. P09 regression (commit `6e93f70` plus documentation)
 
 | Check | Result |
 |---|---|
