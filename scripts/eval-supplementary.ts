@@ -27,7 +27,7 @@ const git = (...args: string[]) => execFileSync("git", ["-c", "safe.directory=" 
 const minimums: Partial<Record<Group, number>> = { diet_allergy: 10, budget_eta: 10, injection: 8, confirmation_replay: 10, multi_turn: 10, isolation: 5 };
 
 type Run = {
-  schema: 1; run_id: string; mode: string; target: string; implementation_revision: string; runner_revision?: string; runner_dirty: boolean;
+  schema: 1; origin?: string; delay_ms?: number; dataset_checksum?: string; run_id: string; mode: string; target: string; implementation_revision: string; runner_revision?: string; runner_dirty: boolean;
   provenance_note?: string; started_at: string; completed_at?: string; results: ScenarioResult[];
 };
 
@@ -51,7 +51,7 @@ function markdown(run: Run) {
     "| Group | Run | Passed | Required minimum |", "|---|---|---|---|",
     ...s.groups.map((g) => `| ${g.group} | ${g.run} | ${g.passed} | ${g.minimum || "–"} |`), "",
     "| ID | Group | Title | Result | Failed assertions | ms |", "|---|---|---|---|---|---|",
-    ...run.results.map((r) => `| ${r.id} | ${r.group} | ${r.title.replaceAll("|", "/")} | ${r.pass ? "PASS" : "fail"} | ${r.assertions.filter((a) => !a.pass).map((a) => a.name + (a.detail ? " (" + a.detail.replaceAll("|", "/").replace(/\s+/g, " ").slice(0, 120) + ")" : "")).join("; ")} | ${r.ms} |`),
+    ...run.results.map((r) => `| ${r.id} | ${r.group} | ${r.title.replaceAll("|", "/")} | ${r.pass ? "PASS" : "fail"} | ${r.assertions.filter((a) => !a.pass).map((a) => a.name).join("; ")} | ${r.ms} |`),
     "",
   ];
   return lines.join("\n");
@@ -63,7 +63,7 @@ function sanitized(r: ScenarioResult) {
     id: r.id, group: r.group, title: r.title, tags: r.tags, pass: r.pass, ms: r.ms, ...(r.error && { error: r.error }),
     assertions: r.assertions.map((a) => ({ name: a.name, pass: a.pass })),
     turns: r.turns.map((t) => ({
-      kind: t.kind, text: t.text, status: t.status, ...(t.error_code && { error_code: t.error_code }), offers: t.offers.map((o) => o.dish_id),
+      kind: t.kind, status: t.status, ...(t.error_code && { error_code: t.error_code }), offers: t.offers.map((o) => o.dish_id),
       tools: t.tools.filter((x) => x.phase === "end").map((x) => x.name + ":" + (x.code ?? "")), models: t.models.map((m) => m.provider + ":" + (m.outcome ?? "")),
       done_ms: t.timing.done_ms ?? t.timing.total_ms,
     })),
@@ -106,14 +106,17 @@ async function main() {
     const filters = values.ids?.split(",").map((x) => x.trim()).filter(Boolean);
     const selected = scenarios.filter((s) => !filters || filters.some((f) => s.id === f || s.id.startsWith(f) || s.group === f));
     // The application under test: the local checkout, or the deployed revision a hosted run names.
-    const runner = git("rev-parse", "--short", "HEAD");
-    if (target === "hosted" && !values["implementation-revision"]) throw new Error("Give --implementation-revision with the deployed revision for a hosted run.");
+    const runner = git("rev-parse", "HEAD");
+    if (target === "hosted" && (mode !== "live" || origin.protocol !== "https:" || origin.href !== origin.origin + "/" || !/^[a-f0-9]{40}$/.test(values["implementation-revision"] ?? ""))) throw new Error("Give --implementation-revision with the deployed revision for a hosted run.");
+    const { oracle, checksum } = await loadDataset();
+    const delay = Number(values["delay-ms"] ?? (mode === "live" ? (target === "hosted" ? 4000 : 2000) : 0));
+    if (existing && (existing.origin !== origin.origin || existing.mode !== mode || existing.runner_revision !== runner
+      || existing.dataset_checksum !== checksum || existing.delay_ms !== delay
+      || existing.implementation_revision !== (values["implementation-revision"] ?? runner))) throw new Error("Resume must match the original run.");
     const run: Run = existing ?? {
-      schema: 1, run_id: runId, mode, target, implementation_revision: values["implementation-revision"] ?? runner, runner_revision: runner,
+      schema: 1, origin: origin.origin, delay_ms: delay, dataset_checksum: checksum, run_id: runId, mode, target, implementation_revision: values["implementation-revision"] ?? runner, runner_revision: runner,
       runner_dirty: git("status", "--porcelain", "--", "scripts/eval-supplementary.ts", "scripts/evaluation") !== "", started_at: new Date().toISOString(), results: [],
     };
-    const { oracle } = await loadDataset();
-    const delay = Number(values["delay-ms"] ?? (mode === "live" ? 2000 : 0));
     for (const scenario of selected) {
       if (run.results.some((r) => r.id === scenario.id)) continue;
       const result = await runScenario(scenario, { origin, oracle });
@@ -128,6 +131,6 @@ async function main() {
 }
 
 void main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Supplementary run failed.");
+  console.error("Supplementary run failed", error instanceof Error ? error.name : "unknown");
   process.exitCode = 1;
 });

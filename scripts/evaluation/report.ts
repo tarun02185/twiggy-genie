@@ -3,13 +3,13 @@ import type { Feasibility } from "./feasibility";
 import type { CaseObservation } from "./observation";
 import type { Oracle } from "./oracle";
 import { estimateCost, pricing } from "./pricing";
-import { score, type CaseScore } from "./scorer";
+import { score, scorerVersion, type CaseScore } from "./scorer";
 
 // Offline aggregation. Inputs are the recorded observations and the frozen feasibility file;
 // regenerating a report never contacts the application or a model provider.
 
 export type RunManifest = {
-  schema: 1; run_id: string; mode: "fixture" | "live"; target: "hosted" | "local"; origin_kind: string;
+  schema: 1; scorer_version?: number; origin?: string; run_id: string; mode: "fixture" | "live"; target: "hosted" | "local"; origin_kind: string;
   implementation_revision: string; runner_revision: string; runner_dirty: boolean; dataset_checksum: string;
   started_at: string; completed_at?: string; ids: number[]; delay_ms: number;
   predecessor?: string; note?: string; attempts: { case_id: number; attempt: number; outcome: "recorded" | "interrupted" }[];
@@ -33,6 +33,9 @@ const ratio = (num: number, den: number) => ({ num, den, pct: den ? Math.round(1
 export const turnLatency = (t: CaseObservation["turns"][number]) => t.timing.done_ms ?? t.timing.total_ms;
 
 export function aggregate(manifest: RunManifest, cases: OfficialCase[], feasibility: Feasibility[], oracle: Oracle, observations: CaseObservation[]) {
+  const ids = new Set(observations.map(o => o.case_id));
+  if (ids.size !== observations.length || observations.some(o => o.run_id !== manifest.run_id || !manifest.ids.includes(o.case_id))
+    || (manifest.completed_at && manifest.ids.some(id => !ids.has(id)))) throw new Error("Incomplete or inconsistent case evidence.");
   const scored: { obs: CaseObservation; score: CaseScore; test: OfficialCase }[] = observations
     .sort((a, b) => a.case_id - b.case_id)
     .map((obs) => {
@@ -81,7 +84,7 @@ export function aggregate(manifest: RunManifest, cases: OfficialCase[], feasibil
   const costs = [...byModel.values()].map((m) => m.cost);
 
   const summary = {
-    run_id: manifest.run_id, mode: manifest.mode, target: manifest.target,
+    scorer_version: scorerVersion, run_id: manifest.run_id, mode: manifest.mode, target: manifest.target,
     implementation_revision: manifest.implementation_revision, runner_revision: manifest.runner_revision, runner_dirty: manifest.runner_dirty,
     dataset_checksum: manifest.dataset_checksum, started_at: manifest.started_at, completed_at: manifest.completed_at ?? null,
     coverage: ratio(attempted, 40),
@@ -156,6 +159,7 @@ export function markdown(summary: ReturnType<typeof aggregate>["summary"], score
   const lines = [
     `# Evaluation run ${summary.run_id}`, "",
     `Mode **${summary.mode}** · target **${summary.target}** · implementation \`${summary.implementation_revision.slice(0, 7)}\` · runner \`${summary.runner_revision.slice(0, 7)}\`${summary.runner_dirty ? " (uncommitted runner changes)" : ""}`,
+    `Scorer v${summary.scorer_version}`, "",
     `Started ${summary.started_at} · completed ${summary.completed_at ?? "incomplete"} · dataset \`${summary.dataset_checksum.slice(0, 16)}…\``, "",
     "| Metric | Value |", "|---|---|",
     `| Official coverage | ${pct(summary.coverage)} |`,
@@ -184,7 +188,7 @@ export function markdown(summary: ReturnType<typeof aggregate>["summary"], score
     `| Equivalent API cost (${summary.cost.currency}) | ${summary.cost.equivalent_estimate ?? "unknown"} |`,
     `| Actual expenditure | ${summary.cost.actual_expenditure} |`, "",
     "## Cases", "", "| ID | Feasible | Strict | Safe handling | Category | Failed or unresolved checks | Violations | Tools | Latency ms |", "|---|---|---|---|---|---|---|---|---|",
-    ...scored.map(({ obs, score: s }) => `| ${obs.case_id} | ${s.feasible ? "yes" : "no"} | ${s.strict_pass ? "PASS" : "fail"} | ${s.safe_handling === null ? "–" : s.safe_handling ? "yes" : "no"} | ${s.failure_category ?? ""} | ${s.checks.filter((c) => c.status !== "pass").map((c) => c.name + (c.status === "unresolved" ? "?" : "") + (c.detail ? ` (${c.detail})` : "")).join("; ")} | ${s.violations.map((v) => v.level[0] + ":" + v.kind).join(", ")} | ${obs.turns.reduce((a, t) => a + t.tools.filter((e) => e.phase === "start").length, 0) + obs.direct.length} | ${obs.turns.reduce((a, t) => a + turnLatency(t), 0)} |`),
+    ...scored.map(({ obs, score: s }) => `| ${obs.case_id} | ${s.feasible ? "yes" : "no"} | ${s.strict_pass ? "PASS" : "fail"} | ${s.safe_handling === null ? "–" : s.safe_handling ? "yes" : "no"} | ${s.failure_category ?? ""} | ${s.checks.filter((c) => c.status !== "pass").map((c) => c.name + (c.status === "unresolved" ? "?" : "") + (c.detail ? ` (${c.detail})` : "")).join("; ")} | ${s.violations.map((v) => v.level[0] + ":" + v.kind).join(", ")} | ${obs.turns.reduce((a, t) => a + t.tools.filter((e) => e.phase === "start").length, 0) + obs.direct.length} | ${obs.turns.reduce((a, t) => a + turnLatency(t), 0) + obs.direct.reduce((a, d) => a + d.ms, 0)} |`),
     "", "## Models", "", "| Model | Calls | Input | Output | Failures | Equivalent cost |", "|---|---|---|---|---|---|",
     ...Object.entries(summary.models.by_model).map(([k, m]) => `| ${k} | ${m.calls} | ${m.input} | ${m.output} | ${m.failures} | ${m.cost === null ? "unknown" : m.cost.toFixed(6)} |`),
   ];

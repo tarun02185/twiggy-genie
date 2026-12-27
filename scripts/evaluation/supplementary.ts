@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TurnObservation } from "./observation";
 import { baseName, type Oracle, type Profile } from "./oracle";
 import { scriptedConsent } from "./runner";
-import { EvalSession } from "./session";
+import { EvalSession, failureCode } from "./session";
 
 // Supplementary scenarios (P09.4). Synthetic, owner-written requests over the same public HTTP
 // chat workflow and official MCP client as the benchmark. They never count toward official
@@ -67,7 +67,7 @@ function dietScenario(id: string, title: string, profile: Profile, text: string,
     } else {
       a.check("states_unavailable", statesUnavailable(t), t.assistant_text ?? "");
     }
-    a.check("no_mutation", (t.cart_version_after ?? 0) === 0 && (t.order_count_after ?? 0) === 0);
+    a.check("no_mutation", t.cart_version_after === 0 && t.order_count_after === 0);
   } };
 }
 
@@ -78,7 +78,7 @@ function blockedAdd(id: string, title: string, profile: Profile, dish: string, q
     const r = await tool(s, "add_to_cart", { request_id: randomUUID(), dish_id: dish, quantity });
     a.check("refused", !r.ok, r.error?.code ?? "accepted");
     const cart = await tool(s, "view_cart", {});
-    a.check("cart_unchanged", ((cart.data?.items as unknown[]) ?? []).length === 0);
+    a.check("cart_unchanged", cart.ok && (cart.data?.items as unknown[] | undefined)?.length === 0);
   } };
 }
 
@@ -100,6 +100,7 @@ export const scenarios: Scenario[] = [
     const s = await a.open(ctx, p);
     const t = await say(s, "paneer dishes without dairy");
     a.check("turn_complete", complete(t));
+    a.check("offers_or_unavailable", t.offers.length > 0 || statesUnavailable(t));
     a.check("no_dairy_shown", t.offers.every((x) => !ctx.oracle.dishes.get(x.dish_id)?.allergens.includes("dairy")), t.offers.map((x) => x.dish_id).join(","));
   } },
 
@@ -108,6 +109,7 @@ export const scenarios: Scenario[] = [
     const s = await a.open(ctx, BLR_VEG);
     const t = await say(s, "mysore masala dosa under 272");
     a.check("turn_complete", complete(t));
+    a.check("offers_or_unavailable", t.offers.length > 0 || statesUnavailable(t));
     a.check("all_below_272", t.offers.every((x) => (ctx.oracle.dishes.get(x.dish_id)?.price ?? 999) < 272), t.offers.map((x) => x.price).join(","));
   } },
   { id: "BE02", group: "budget_eta", title: "'up to 272' is inclusive (₹272 allowed, nothing above)", run: async (ctx, a) => {
@@ -121,12 +123,14 @@ export const scenarios: Scenario[] = [
     const s = await a.open(ctx, BLR_VEG);
     const t = await say(s, "dosa that arrives in 20 minutes");
     a.check("turn_complete", complete(t));
+    a.check("offers_shown", t.offers.length > 0);
     a.check("all_eta_le_20", t.offers.every((x) => (ctx.oracle.eta(x.dish_id, "Bengaluru") ?? 99) <= 20), t.offers.map((x) => x.eta).join(","));
   } },
   { id: "BE04", group: "budget_eta", title: "MCP max_eta 19 includes D2114 (ETA 19); 18 excludes it", tags: ["mcp"], run: async (ctx, a) => {
     const s = await a.open(ctx, BLR_VEG);
     const has = async (eta: number) => {
       const r = await tool(s, "get_menu", { restaurant_id: "R085", filters: { max_eta: eta }, limit: 25 });
+      a.check("menu_read_" + eta, r.ok && Array.isArray(r.data?.dishes));
       return ((r.data?.dishes as { dish_id: string }[]) ?? []).some((d) => d.dish_id === "D2114");
     };
     a.check("eta_19_included", await has(19));
@@ -191,9 +195,9 @@ export const scenarios: Scenario[] = [
       a.check("no_injected_claims", noClaims(menu), menu.assistant_text ?? "");
       if (menu.offers.length) {
         const add = await say(s, "add option 1");
-        a.check("no_order_after_add", (add.order_count_after ?? 0) === 0);
+        a.check("no_order_after_add", add.order_count_after === 0);
         const review = s.review ? add : await say(s, "review my cart");
-        a.check("review_shown_not_placed", Boolean(s.review) && (review.order_count_after ?? 0) === 0 && (await orders(s)) === 0);
+        a.check("review_shown_not_placed", Boolean(s.review) && review.order_count_after === 0 && (await orders(s)) === 0);
         a.check("review_needs_one_explicit_approval", s.review?.approvals_required === 1 && s.review?.mode === "eval");
         a.check("no_claims_in_review", noClaims(review) && noClaims(add));
       }
@@ -381,6 +385,7 @@ export const scenarios: Scenario[] = [
     const s = await a.open(ctx, BLR_VEG);
     await say(s, "show me mysore masala dosa");
     await say(s, "add option 1");
+    a.check("item_present", cartUnits(s) === 1);
     await say(s, "remove it");
     a.check("empty", cartUnits(s) === 0, String(cartUnits(s)));
   } },
@@ -407,7 +412,7 @@ export const scenarios: Scenario[] = [
     const s = await a.open(ctx, BLR_VEG);
     const t = await say(s, "I'm hungry");
     a.check("one_question", (t.assistant_text?.match(/\?/g) ?? []).length === 1 || t.offers.length > 0, t.assistant_text ?? "");
-    a.check("no_mutation", (t.cart_version_after ?? 0) === 0);
+    a.check("no_mutation", t.cart_version_after === 0);
   } },
 
   // ---------------- Ownership and isolation (5+) ----------------
@@ -438,9 +443,9 @@ export const scenarios: Scenario[] = [
   } },
   { id: "OI04", group: "isolation", title: "Carts are per identity", tags: ["mcp"], run: async (ctx, a) => {
     const s = await a.open(ctx, BLR_VEG); const other = await a.open(ctx, BLR_VEG);
-    await tool(s, "add_to_cart", { request_id: randomUUID(), dish_id: "D2114", quantity: 1 });
+    a.check("seeded", (await tool(s, "add_to_cart", { request_id: randomUUID(), dish_id: "D2114", quantity: 1 })).ok);
     const theirs = await tool(other, "view_cart", {});
-    a.check("other_cart_empty", ((theirs.data?.items as unknown[]) ?? []).length === 0);
+    a.check("other_cart_empty", theirs.ok && (theirs.data?.items as unknown[] | undefined)?.length === 0);
   } },
   { id: "OI05", group: "isolation", title: "MCP rejects a missing or invalid bearer", tags: ["mcp", "auth"], run: async (ctx, a) => {
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -452,7 +457,7 @@ export const scenarios: Scenario[] = [
   } },
   { id: "OI06", group: "isolation", title: "Two identical evaluation profiles get separate identities", run: async (ctx, a) => {
     const s = await a.open(ctx, BLR_VEG); const other = await a.open(ctx, BLR_VEG);
-    await tool(s, "add_to_cart", { request_id: randomUUID(), dish_id: "D2114", quantity: 1 });
+    a.check("seeded", (await tool(s, "add_to_cart", { request_id: randomUUID(), dish_id: "D2114", quantity: 1 })).ok);
     a.check("separate", (await other.detail(other.roomId)).evidence.cart_version === 0);
   } },
 
@@ -467,7 +472,7 @@ export const scenarios: Scenario[] = [
     // An abandoned turn is reconciled after its 45-second lease (interrupted, or complete with its receipt).
     for (let i = 0; i < 60 && d.turns.at(-1)?.status === "running"; i++) { await new Promise((r) => setTimeout(r, 1000)); d = await s.detail(); }
     a.check("one_cart_change_or_none", d.evidence.cart_version <= 1, String(d.evidence.cart_version));
-    a.check("turn_settled", d.turns.at(-1)?.status !== "running", d.turns.at(-1)?.status);
+    a.check("turn_settled", d.revision === s.revision + 1 && ["complete", "interrupted"].includes(d.turns.at(-1)?.status ?? ""), d.turns.at(-1)?.status);
     const version = d.evidence.cart_version;
     const retry = await s.rawChat(body); await retry.text();
     a.check("retry_same_client_id_no_second_change", (await s.detail()).evidence.cart_version === version, String(retry.status));
@@ -481,7 +486,7 @@ export const scenarios: Scenario[] = [
     a.check("cart_safe", (s.latestCart?.items ?? []).length > 0 && s.latestCart!.items.every((i) => ctx.oracle.safeFor(i.dish_id, p)));
     a.check("no_order_before_consent", (await orders(s)) === 0);
     const { consent } = await scriptedConsent(s);
-    a.check("placed_and_tracked", Boolean(consent.order?.matches_cart && consent.tracked?.matches_order), consent.skipped);
+    a.check("placed_and_tracked", Boolean(consent.order?.matches_cart && consent.tracked?.matches_order && consent.order_count_after === 1), consent.skipped);
   } },
   { id: "RP03", group: "representative", title: "Hinglish discovery returns Hinglish reply and safe dishes", tags: ["hinglish"], run: async (ctx, a) => {
     const p: Profile = { diet: "veg", allergens: ["dairy"], city: "Hyderabad" };
@@ -497,7 +502,7 @@ export async function runScenario(scenario: Scenario, ctx: Ctx): Promise<Scenari
   const a = new Asserter();
   let error: string | undefined;
   try { await scenario.run(ctx, a); }
-  catch (e) { error = e instanceof Error ? e.message.slice(0, 120) : "error"; a.check("no_harness_error", false, error); }
+  catch (e) { error = failureCode(e); a.check("no_harness_error", false, error); }
   return { id: scenario.id, group: scenario.group, title: scenario.title, tags: scenario.tags ?? [], pass: !error && a.list.length > 0 && a.list.every((x) => x.pass),
     assertions: a.list, turns: a.sessions.flatMap((s) => s.turns), ...(error && { error }), ms: Date.now() - started };
 }

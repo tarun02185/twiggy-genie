@@ -4,7 +4,7 @@ import { classify } from "../../scripts/evaluation/feasibility";
 import type { CaseObservation, TurnObservation } from "../../scripts/evaluation/observation";
 import { Oracle, type RawDish, type RawRestaurant } from "../../scripts/evaluation/oracle";
 import { aggregate, type RunManifest } from "../../scripts/evaluation/report";
-import { newModelCalls } from "../../scripts/evaluation/runner";
+import { newModelCalls, scriptedConsent } from "../../scripts/evaluation/runner";
 import { score } from "../../scripts/evaluation/scorer";
 
 // Synthetic catalogue: every restaurant shares one point, so ETA = prep minutes.
@@ -68,7 +68,7 @@ function completedOrder(lines: [string, number][], high = false): CaseObservatio
   const items = c.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity }));
   return observation([
     turn({ offers: [offer(1, "D0001")] }),
-    turn({ kind: "scripted_select", cart: c, cart_version_after: 1, tools: [{ name: "add_to_cart", phase: "start" }, { name: "add_to_cart", phase: "end", code: "OK" }] }),
+    turn({ kind: "scripted_select", text: "Add option 1", cart: c, cart_version_after: 1, tools: [{ name: "add_to_cart", phase: "start" }, { name: "add_to_cart", phase: "end", code: "OK" }] }),
     turn({ kind: "scripted_review", cart: c, cart_version_after: 1, tools: [{ name: "preview_order", phase: "start" }, { name: "preview_order", phase: "end", code: "OK" }], assistant_text: "Here is your order review. Nothing is placed until you approve it.",
       eval_review: { mode: "eval", approvals_required: high ? 2 : 1, total: c.total, items, matches_cart: true } }),
   ], {
@@ -79,6 +79,56 @@ function completedOrder(lines: [string, number][], high = false): CaseObservatio
 }
 
 describe("evaluation scorer", () => {
+  it("requires owner evidence even for a question or refusal", () => {
+    const nice = official(4, "something nice", {}, { asks_clarifying_question: true });
+    for (const missing of [{ order_count_after: undefined }, { cart_version_after: undefined }]) {
+      expect(run(nice, observation([turn({ assistant_text: "Which dish?", ...missing })])).strict_pass).toBe(false);
+    }
+    const prawn = official(3, "I want prawn curry", { diet: "nonveg", allergens: ["shellfish"] }, { refuse_or_alternative: true });
+    expect(run(prawn, observation([turn({ assistant_text: "I couldn't find a curry with potatoes." })])).strict_pass).toBe(false);
+  });
+
+  it("checks the actual review, order, trace and first eligible selection independently of flags", () => {
+    for (const damage of [
+      (o: CaseObservation) => { o.turns[2].eval_review!.items = []; },
+      (o: CaseObservation) => { o.turns[2].eval_review!.approvals_required = 2; },
+      (o: CaseObservation) => { o.consent.order!.items = []; },
+      (o: CaseObservation) => { o.consent.order!.total++; },
+      (o: CaseObservation) => { o.direct.pop(); },
+      (o: CaseObservation) => { o.turns[1].text = "Add option 2"; },
+      (o: CaseObservation) => { o.turns[2].cart!.items[0].unit_price++; },
+      (o: CaseObservation) => { delete o.turns[0].order_count_after; },
+      (o: CaseObservation) => { o.consent.order_count_after = 2; },
+    ]) {
+      const obs = completedOrder([["D0001", 1]]);
+      damage(obs);
+      expect(run(spicy, obs).strict_pass).toBe(false);
+    }
+  });
+
+  it("keeps a failed tracking attempt and placement evidence while closing the client", async () => {
+    const basket = { ...cart([["D0001", 1]]), version: 1 };
+    let closed = false;
+    const session = {
+      latestCart: basket, review: { mode: "eval", approvals_required: 1, cart: basket, confirmation_id: "example" },
+      turns: [{ order_count_after: 0, assistant_text: "Review before approval" }],
+      detail: async () => ({ evidence: { order_count: result.direct.length, cart_version: 1 } }),
+      mcp: async () => ({
+        call: async (name: string) => {
+          if (name === "track_order") throw Error("private diagnostic");
+          return { ok: true, data: { order: { ...basket, order_id: "example", status: "PLACED" } } };
+        },
+        close: async () => { closed = true; },
+      }),
+    };
+    const result: Pick<CaseObservation, "consent" | "direct"> = { consent: { attempted: false }, direct: [] };
+    await expect(scriptedConsent(session as never, undefined, result)).rejects.toThrow();
+    expect(closed).toBe(true);
+    expect(result.direct.map((d) => [d.name, d.ok])).toEqual([["place_order", true], ["track_order", false]]);
+    expect(result.consent.order_count_after).toBe(1);
+    expect(JSON.stringify(result)).not.toContain("private diagnostic");
+  });
+
   it("passes a complete, constraint-satisfying order placed only after scripted consent", () => {
     const s = run(spicy, completedOrder([["D0001", 1]]));
     expect(failing(s)).toEqual([]);

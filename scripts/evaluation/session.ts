@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { Cart } from "../../src/contracts/discovery";
 import { setTimeout as wait } from "node:timers/promises";
 import type { ChatEvents, ConversationDetail, ToolUsage } from "../../src/contracts/chat";
 import { readChatStream } from "../../src/lib/chat-stream";
@@ -34,8 +35,15 @@ const cartOf = (cart: NonNullable<ConversationDetail["turns"][number]["result"]>
   items: cart.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity, unit_price: i.unit_price })), total: cart.total, restaurant_id: cart.restaurant_id,
 } : null;
 
-export const sameLines = (a: { dish_id: string; quantity: number }[], b: { dish_id: string; quantity: number }[]) =>
-  isDeepStrictEqual(a.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity })), b.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity })));
+export function matchesReview(cart: Cart, review: ChatEvents["eval_review"]) {
+  return cart.items.length > 0 && review.mode === "eval" && Boolean(review.confirmation_id)
+    && review.approvals_required === (cart.total > 2000 ? 2 : 1) && isDeepStrictEqual(review.cart, cart);
+}
+
+export function failureCode(error: unknown) {
+  if (error instanceof HarnessError && /^[A-Z_0-9]{1,64}$/.test(error.code)) return error.code;
+  return error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "TIMEOUT" : "TRANSPORT_ERROR";
+}
 
 export async function problemCode(reply: Response) {
   const body = await reply.json().catch(() => null) as { code?: string } | null;
@@ -47,7 +55,7 @@ export class EvalSession {
   quotaWait = 0;
   roomId = "";
   revision = 0;
-  latestCart: CartSeen | null = null;
+  latestCart: Cart | null = null;
   review: ChatEvents["eval_review"] | undefined;
   private models: ModelCall[] = [];
   private bearer: string | undefined;
@@ -92,6 +100,7 @@ export class EvalSession {
     const room = await reply.json() as { id: string; revision: number };
     this.roomId = room.id;
     this.revision = room.revision;
+    this.models = [];
     this.latestCart = null;
     this.review = undefined;
     return room.id;
@@ -108,7 +117,14 @@ export class EvalSession {
         if (attempt >= 2) throw error;
         return null;
       });
-      if (reply && reply.ok) return await reply.json() as Detail;
+      if (reply && reply.ok) {
+        const detail = await reply.json() as Detail;
+        const e = detail.evidence;
+        if (![e?.order_count, e?.cart_version, e?.tool_count].every(n => Number.isInteger(n) && n >= 0)) {
+          throw new HarnessError("MISSING_EVIDENCE");
+        }
+        return detail;
+      }
       if (reply && (reply.status < 500 || attempt >= 2)) throw new HarnessError(await problemCode(reply), reply.status);
       this.readRetries++;
       await wait(500 * (attempt + 1));
@@ -143,6 +159,7 @@ export class EvalSession {
     const t0 = Date.now();
     const turn: TurnObservation = { index: this.turns.length, kind, text, status: "running", assistant_text: null, offers: [], cart: null, tools: [], models: [], timing: { total_ms: 0, poll_ms: 0 }, retries: 0 };
     this.turns.push(turn);
+    this.review = undefined;
     const revision = this.revision;
     const body = { conversation_id: this.roomId, revision, client_id: clientId, text, ...(selection && { selection }) };
     let accepted: string | undefined;
@@ -162,6 +179,8 @@ export class EvalSession {
         const at = Date.now() - t0;
         if (event.name === "accepted") accepted = event.data.turn_id;
         if (["text", "choices", "cart", "review", "order", "error"].includes(event.name)) turn.timing.first_content_ms ??= at;
+        // Keep streamed starts even if the authoritative GET subsequently fails.
+        if (event.name === "tool") turn.tools.push(event.data);
         if (event.name === "eval_review") turnReview = event.data;
         if (event.name === "error") turn.error_code = event.data.code;
         if (event.name === "done") turn.timing.done_ms = at;
@@ -174,7 +193,11 @@ export class EvalSession {
     const pollStart = Date.now();
     let saved: Detail;
     for (;;) {
-      saved = await this.detail();
+      try { saved = await this.detail(); }
+      finally {
+        turn.timing.poll_ms = Date.now() - pollStart;
+        turn.timing.total_ms = Date.now() - t0;
+      }
       const latest = saved.turns.at(-1);
       const finished = latest && saved.revision === revision + 1 && (!accepted || latest.id === accepted) && latest.status !== "running";
       if (finished || !latest || latest.status !== "running" || Date.now() - pollStart >= this.pollDeadline) break;
@@ -197,11 +220,14 @@ export class EvalSession {
     turn.list_start = result?.list?.start;
     turn.offers = (result?.offers ?? []).map((o, i): OfferSeen => ({ position: start + i, dish_id: o.best.dish_id, restaurant_id: o.restaurant.restaurant_id, price: o.best.price, eta: o.best.eta }));
     turn.cart = cartOf(result?.cart ?? null);
-    if (turn.cart) this.latestCart = turn.cart;
+    if (result?.cart) this.latestCart = result.cart;
     turn.pending = (saved.state as { pending?: { kind: string } | null }).pending?.kind ?? null;
     turn.cart_version_after = saved.evidence.cart_version;
     turn.order_count_after = saved.evidence.order_count;
+    const count = (t: TurnObservation["tools"]) => t.filter(e => e.phase === "start").length;
+    if (count(latest.tool_summary) < count(turn.tools)) throw new HarnessError("MISSING_TOOL_START");
     turn.tools = latest.tool_summary.map((t) => ({ name: t.name, phase: t.phase, ...(t.code && { code: t.code }), ...(t.elapsed_ms !== undefined && { elapsed_ms: t.elapsed_ms }) }));
+    if (this.turns.reduce((n, t) => n + count(t.tools), 0) !== saved.evidence.tool_count) throw new HarnessError("TOOL_COUNT_MISMATCH");
     turn.retries = turn.tools.filter((t, i) => t.phase === "start" && turn.tools.slice(0, i).some((p) => p.phase === "end" && p.name === t.name && p.code !== "OK")).length;
     const all = saved.evidence.turn_usage.models as ModelCall[];
     turn.models = newModelCalls(this.models, all);
@@ -211,7 +237,7 @@ export class EvalSession {
       const items = turnReview.cart.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity }));
       turn.eval_review = {
         mode: turnReview.mode, approvals_required: turnReview.approvals_required, total: turnReview.cart.total, items,
-        matches_cart: Boolean(this.latestCart && this.latestCart.total === turnReview.cart.total && sameLines(this.latestCart.items, items)),
+        matches_cart: Boolean(this.latestCart && matchesReview(this.latestCart, turnReview)),
       };
     }
     return turn;

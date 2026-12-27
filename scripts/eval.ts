@@ -8,6 +8,7 @@ import { loadDataset, parseIds } from "./evaluation/dataset";
 import type { Feasibility } from "./evaluation/feasibility";
 import type { CaseObservation } from "./evaluation/observation";
 import { aggregate, markdown, sanitizedRecord, type RunManifest } from "./evaluation/report";
+import { scorerVersion } from "./evaluation/scorer";
 import { runOfficialCase } from "./evaluation/runner";
 
 // P09 official evaluation runner. See docs/EVALUATION.md.
@@ -43,7 +44,15 @@ async function report(manifest: RunManifest) {
   const data = await loadDataset();
   const frozen = JSON.parse(await readFile(resolve("evaluation", "feasibility.v1.json"), "utf8")) as { dataset_checksum: string; cases: Feasibility[] };
   if (frozen.dataset_checksum !== data.checksum || manifest.dataset_checksum !== data.checksum) throw new Error("Dataset checksum differs from the frozen feasibility record or the run manifest.");
-  const { summary, scored } = aggregate(manifest, data.cases, frozen.cases, data.oracle, await loadObservations());
+  const observations = await loadObservations();
+  if (observations.some(o => o.turns.length && (o.turns[0].kind !== "official"
+    || o.turns[0].text !== data.cases.find(c => c.id === o.case_id)?.text))) throw new Error("Official input mismatch.");
+  const { summary, scored } = aggregate(manifest, data.cases, frozen.cases, data.oracle, observations);
+  if (manifest.scorer_version !== scorerVersion) {
+    if (values.export) throw new Error("Use the original runner for a historical export.");
+    console.log(markdown(summary, scored));
+    return;
+  }
   await writeFile(resolve(directory, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   await writeFile(resolve(directory, "report.md"), markdown(summary, scored));
   console.log(markdown(summary, scored).split("\n").slice(0, 40).join("\n"));
@@ -76,6 +85,7 @@ async function main() {
   if (mode !== "fixture" && mode !== "live") throw new Error("Give --mode fixture or --mode live.");
   const target = origin.protocol === "https:" ? "hosted" : "local";
   if (mode === "fixture" && target === "hosted") throw new Error("Fixture mode is local only.");
+  if (target === "hosted" && !/^[a-f0-9]{40}$/.test(values["implementation-revision"] ?? "")) throw new Error("Provide the deployed SHA.");
   const data = await loadDataset();
   const ids = parseIds(values.ids);
   await mkdir(caseDir, { recursive: true });
@@ -85,11 +95,13 @@ async function main() {
     manifest = JSON.parse(await readFile(manifestPath, "utf8")) as RunManifest;
     if (!values.resume) throw new Error("Run " + runId + " exists. Use --resume to continue it or choose a new run ID.");
     if (manifest.completed_at) throw new Error("Run " + runId + " is complete and immutable. Use a new run ID.");
+    if (manifest.origin !== origin.origin || manifest.scorer_version !== scorerVersion || manifest.runner_revision !== git("rev-parse", "HEAD")
+      || manifest.implementation_revision !== (values["implementation-revision"] ?? git("rev-parse", "HEAD"))) throw new Error("Resume must use the original target and revisions.");
     if (manifest.dataset_checksum !== data.checksum || manifest.mode !== mode || manifest.target !== target) throw new Error("Resume must use the same dataset, mode and target.");
   } else {
     const dirty = git("status", "--porcelain", "--", "scripts/eval.ts", "scripts/evaluation", "evaluation/feasibility.v1.json") !== "";
     manifest = {
-      schema: 1, run_id: runId, mode, target, origin_kind: target === "hosted" ? "production alias" : "loopback",
+      schema: 1, scorer_version: scorerVersion, origin: origin.origin, run_id: runId, mode, target, origin_kind: target === "hosted" ? "production alias" : "loopback",
       implementation_revision: values["implementation-revision"] ?? git("rev-parse", "HEAD"), runner_revision: git("rev-parse", "HEAD"), runner_dirty: dirty,
       dataset_checksum: data.checksum, started_at: new Date().toISOString(), ids, delay_ms: Number(values["delay-ms"] ?? defaultDelay(mode, target)),
       ...(values.predecessor && { predecessor: values.predecessor }), ...(values.note && { note: values.note }), attempts: [],
@@ -129,7 +141,6 @@ async function main() {
 }
 
 void main().catch((error: unknown) => {
-  // Never print request headers or tokens; only the message.
-  console.error("Evaluation failed: " + (error instanceof Error ? error.message : "unknown error"));
+  console.error("Evaluation failed", error instanceof Error ? error.name : "unknown");
   process.exitCode = 1;
 });
