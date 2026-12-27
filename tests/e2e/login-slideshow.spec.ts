@@ -21,13 +21,13 @@ test("login slides upwards through the full loop without disturbing the form", a
     await expect(images.first()).toHaveAttribute("src", `/art/${dish}.webp`);
     await expect(images.last()).toHaveAttribute("src", `/art/${next}.webp`);
 
-    // Seek the browser's animations so CI can inspect each midpoint without waiting 36.5s.
+    // Seek the browser's animations so CI can inspect each midpoint without waiting for a full loop.
     const hold = await page.locator("header").evaluate(header => {
       const [clock] = header.getAnimations({ subtree: true });
       clock.finish();
       return clock.effect!.getTiming().duration;
     });
-    expect(hold).toBe(3000);
+    expect(hold).toBe(2500);
     await page.waitForFunction(() => {
       const slides = document.querySelectorAll("[data-slide]");
       return slides[0].getAnimations().length && slides[1].getAnimations().length;

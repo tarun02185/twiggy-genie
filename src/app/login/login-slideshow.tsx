@@ -47,7 +47,7 @@ export function LoginSlideshow() {
     const [current, upcoming] = root.querySelectorAll("[data-slide]");
     const [glow, nextGlow] = root.querySelectorAll("span");
     // A pausable clock lets the next image decode during the stationary interval.
-    const hold = root.animate([], 3000);
+    const hold = root.animate([], 2500);
     const animations = [hold];
     function syncPlayback() {
       for (const animation of animations) {
