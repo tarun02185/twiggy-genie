@@ -1,8 +1,7 @@
 "use client";
 
-import { Pause, Play } from "lucide-react";
 import Image from "next/image";
-import { useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { dishArt } from "../../lib/dish-art";
 
 // Scale by the visible area of each transparent WebP inside the original dosa box.
@@ -35,27 +34,12 @@ function subscribe(listener: () => void) {
 
 export function LoginSlideshow() {
   const motion = useSyncExternalStore(subscribe, () => matchMedia(motionQuery).matches, () => false);
-  const [paused, setPaused] = useState(false);
   const [index, setIndex] = useState(0);
   const [offset, setOffset] = useState(1);
   const stage = useRef<HTMLDivElement>(null);
   const next = (index + offset) % slides.length;
   const rotating = motion && next !== index;
   const visible = rotating ? [slides[index], slides[next]] : [slides[index]];
-
-  const syncPlayback = useEffectEvent(() => {
-    for (const animation of stage.current!.getAnimations({ subtree: true })) {
-      if (animation.playState === "finished") continue;
-      if (paused || document.hidden) animation.pause();
-      else animation.play();
-    }
-  });
-
-  useLayoutEffect(() => {
-    syncPlayback();
-    document.addEventListener("visibilitychange", syncPlayback);
-    return () => document.removeEventListener("visibilitychange", syncPlayback);
-  }, [paused]);
 
   useLayoutEffect(() => {
     if (!rotating) return;
@@ -65,6 +49,14 @@ export function LoginSlideshow() {
     // A pausable clock lets the next image decode during the stationary interval.
     const hold = root.animate([], 3000);
     const animations = [hold];
+    function syncPlayback() {
+      for (const animation of animations) {
+        if (animation.playState === "finished") continue;
+        if (document.hidden) animation.pause();
+        else animation.play();
+      }
+    }
+    document.addEventListener("visibilitychange", syncPlayback);
     syncPlayback();
     let cancelled = false;
 
@@ -92,39 +84,29 @@ export function LoginSlideshow() {
     };
 
     return () => {
+      document.removeEventListener("visibilitychange", syncPlayback);
       cancelled = true;
       for (const animation of animations) animation.cancel();
     };
   }, [rotating, next]);
 
-  const label = paused ? "Resume slideshow" : "Pause slideshow";
   return (
-    <>
-      <div ref={stage} aria-hidden="true" className="relative w-full">
-        {visible.map(({ src, background }, i) => (
-          <span key={src} className="absolute -inset-[8%] rounded-[46%_54%_42%_58%/52%_44%_56%_48%]"
-            style={{ background, opacity: i ? 0 : 1 }} />
-        ))}
-        <div className="relative mx-auto aspect-[383/292] w-[78%]">
-          {/* The extra 10% on either side keeps the soft crop outside the resting art. */}
-          <div className="absolute -inset-[10%] overflow-hidden mask-[linear-gradient(transparent,black_5%,black_95%,transparent)]">
-            {visible.map(({ src, scale }, i) => (
-              <div key={src} data-slide="" className="absolute inset-0" style={{ opacity: i ? 0 : 1 }}>
-                <Image src={src} alt="" unoptimized fill loading="eager" className="object-contain"
-                  style={{ scale: scale / 1.2 }} />
-              </div>
-            ))}
-          </div>
+    <div ref={stage} aria-hidden="true" className="relative w-full">
+      {visible.map(({ src, background }, i) => (
+        <span key={src} className="absolute -inset-[8%] rounded-[46%_54%_42%_58%/52%_44%_56%_48%]"
+          style={{ background, opacity: i ? 0 : 1 }} />
+      ))}
+      <div className="relative mx-auto aspect-[383/292] w-[78%]">
+        {/* The extra 10% on either side keeps the soft crop outside the resting art. */}
+        <div className="absolute -inset-[10%] overflow-hidden mask-[linear-gradient(transparent,black_5%,black_95%,transparent)]">
+          {visible.map(({ src, scale }, i) => (
+            <div key={src} data-slide="" className="absolute inset-0" style={{ opacity: i ? 0 : 1 }}>
+              <Image src={src} alt="" unoptimized fill loading="eager" className="object-contain"
+                style={{ scale: scale / 1.2 }} />
+            </div>
+          ))}
         </div>
       </div>
-      {rotating && (
-        <button type="button" aria-label={label} title={label} onClick={() => setPaused(value => !value)}
-          className="absolute -right-3 -bottom-2 grid size-11 cursor-pointer place-items-center rounded-full text-muted-foreground hover:text-primary">
-          <span className="grid size-7 place-items-center rounded-full border border-border bg-ivory/90">
-            {paused ? <Play aria-hidden="true" size={14} /> : <Pause aria-hidden="true" size={14} />}
-          </span>
-        </button>
-      )}
-    </>
+    </div>
   );
 }

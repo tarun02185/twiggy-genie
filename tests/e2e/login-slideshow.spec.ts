@@ -7,10 +7,10 @@ const dishes = [
 
 test("login slides upwards through the full loop without disturbing the form", async ({ page }) => {
   await page.goto("/login");
-  await expect(page.getByRole("button", { name: "Pause slideshow" })).toBeVisible();
   const images = page.locator("header img");
   await expect(images).toHaveCount(2);
   await expect(page.getByRole("banner").getByRole("img")).toHaveCount(0);
+  await expect(page.locator("header button")).toHaveCount(0);
   const email = page.getByLabel("Email", { exact: true });
   await email.fill("diner");
   await page.evaluate(() => document.fonts.ready);
@@ -55,26 +55,17 @@ test("login slides upwards through the full loop without disturbing the form", a
   await expect(email).toHaveValue("diner@example.com");
 });
 
-test("keyboard pause persists across tab visibility changes", async ({ page }) => {
+test("login slideshow pauses automatically while the tab is hidden", async ({ page }) => {
   await page.goto("/login");
-  const control = page.getByRole("button", { name: /slideshow/ });
   const state = () => page.locator("header").evaluate(header => header.getAnimations({ subtree: true })[0].playState);
   const setHidden = (hidden: boolean) => page.evaluate(value => {
     Object.defineProperty(document, "hidden", { configurable: true, value });
     document.dispatchEvent(new Event("visibilitychange"));
   }, hidden);
-  await expect(control).toBeVisible();
+  await expect(page.locator("header img")).toHaveCount(2);
   await setHidden(true);
   expect(await state()).toBe("paused");
   await setHidden(false);
-  expect(await state()).toBe("running");
-  await control.press("Space");
-  await expect(control).toHaveAccessibleName("Resume slideshow");
-  await setHidden(true);
-  await setHidden(false);
-  expect(await state()).toBe("paused");
-  await control.press("Enter");
-  await expect(control).toHaveAccessibleName("Pause slideshow");
   expect(await state()).toBe("running");
 });
 
@@ -85,7 +76,8 @@ test("reduced motion keeps the dosa static and signup keeps the tiffin", async (
   await expect(page.locator("header img")).toHaveAttribute("src", "/art/mysore-masala-dosa.webp");
   await expect(page.getByRole("button", { name: /slideshow/ })).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(page.getByRole("button", { name: "Pause slideshow" })).toBeVisible();
+  await expect(page.locator("header img")).toHaveCount(2);
+  await expect(page.locator("header button")).toHaveCount(0);
   await page.getByRole("link", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: "Create account" })).toBeVisible();
   await expect(page.locator("header img")).toHaveAttribute("src", "/art/tiffin.webp");
