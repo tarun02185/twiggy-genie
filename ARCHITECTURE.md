@@ -1,12 +1,8 @@
-# Twiggy Genie | Technical requirements and architecture
+# How Twiggy Genie handles an order
 
-**02 / 06 · P07.10 · Implemented through P07.9.1**
+The same commerce service serves Genie, personal assistants and evaluation clients. Every channel can build a basket. The server decides which changes are valid and which principal can complete checkout.
 
-[Product](PRD.md) · [Schema, HTTP and streams](BACKEND_SCHEMA.md) · [Journeys](APP_FLOW.md) · [UI](UI_UX_DESIGN.md) · [Evidence and gates](IMPLEMENTATION_PLAN.md)
-
-## Runtime and boundaries
-
-One Next.js App Router deployment hosts the browser, account services, Genie, commerce and MCP server. Genie crosses a real authenticated HTTP boundary so browser and external clients share commerce policy. The browser never receives a delegated MCP bearer.
+## System
 
 ```mermaid
 flowchart TD
@@ -35,11 +31,50 @@ flowchart TD
     Review --> DB
 ```
 
-- **Runtime.** Node 24.x, Next.js 16.5.3, React 19.3.1, TypeScript, Tailwind 4 and shadcn/ui primitives. The verified Vercel release uses `sin1` in `vercel.json` near Neon in `aws-ap-southeast-1`. P07.5 moved functions from the prior US region after observing repeated cross-region database costs. See [release evidence](IMPLEMENTATION_PLAN.md#evidence).
-- **Persistence.** Drizzle with node-postgres, runtime pool max four per instance. Accounts, conversation coordination, review grants, title/history and memory reads use scoped SQL. Commerce decisions use `src/commerce` behind `src/mcp/server.ts`. No second REST placement implementation. No model or MCP network wait inside a database transaction.
-- **Scaling.** The v1 catalogue has 500 offers per city. Read-only repeatable-read discovery and deterministic in-process ranking fit that scale. State survives cold starts. There is no permanent simulator process. Bounded SSE requests trade additional HTTP reads for timely updates.
+A Next.js application runs on Node 24 in Vercel's `sin1` region near Neon PostgreSQL. [Route handlers](src/app/api/) adapt the browser session to server operations. [Genie](src/ai/conversation.ts) and the cart, menu and review controllers use the [official MCP client](src/mcp/client.ts) over HTTP. The [server](src/mcp/server.ts) alone dispatches commerce tools to [domain code](src/commerce/). Profile management, review grants, conversation persistence and order history use owner-scoped database reads and writes.
+
+## Data model
+
+```mermaid
+erDiagram
+    USER ||--o{ SESSION : authenticates
+    USER ||--o{ ACCOUNT : links
+    USER o|--o| PROFILES : identifies
+    PROFILES ||--o{ CREDENTIALS : issues
+    PROFILES ||--|| CARTS : owns
+    PROFILES ||--o{ CONVERSATIONS : owns
+    CONVERSATIONS ||--o{ TURNS : records
+    RESTAURANTS ||--|{ DISHES : offers
+    RESTAURANTS o|--o{ CARTS : supplies
+    CARTS ||--o{ CART_ITEMS : contains
+    DISHES ||--o{ CART_ITEMS : references
+    PROFILES ||--o{ PREVIEWS : reviews
+    PREVIEWS ||--o| ORDERS : creates
+    PROFILES ||--o{ ORDERS : owns
+    ORDERS ||--|{ ORDER_ITEMS : freezes
+    CREDENTIALS }o--o| SESSION : delegates
+    CONVERSATIONS o|--o{ PREVIEWS : binds
+    CONVERSATIONS o|--o{ CREDENTIALS : scopes
+    PREVIEWS o|--o{ CREDENTIALS : permits
+    CONVERSATIONS o|--o{ CARTS : limits
+    RESTAURANTS ||--o{ ORDERS : fulfills
+    DISHES ||--o{ ORDER_ITEMS : identifies
+    PROFILES ||--o{ RECEIPTS : deduplicates
+```
+
+An auth user acquires a profile at onboarding. Evaluation profiles have no auth user. A profile owns one shared cart across conversations. Receipts here deduplicate cart edits. Orders and their frozen lines supply purchase receipts. Verification records and rate windows are independent. The [schema and HTTP reference](docs/BACKEND_SCHEMA.md) covers all 17 tables, constraints, payloads and transaction boundaries.
+
+## From a message to a cart
+
+1. [Chat](src/app/api/chat/route.ts) verifies identity, ownership, revision and client request ID. The [turn repository](src/db/repositories/conversations.ts) claims a 45-second lease and reconstructs the visible choices, active constraints and outstanding question. No database transaction waits on model or MCP traffic.
+2. The controller resolves structured actions and clear commands locally. “Make it two” can apply to a unique target. With two plausible lines, Genie asks which one. A choice retains its serving count. New chats keep the account cart and its limits.
+3. For open language the [interpreter](src/ai/discovery-workflow.ts) sends minimized text to a configured model with one forced `propose_intent` tool. Each attempt has a 10-second timeout, 420 output tokens and no SDK retries. A missing key, timeout, 429 or server failure can select one fallback. Pattern-based masking is imperfect. Catalogue descriptions stay outside this instruction path.
+4. [Input reconciliation](src/ai/discovery-input.ts) and [guards](src/ai/guards.ts) check the proposal against customer wording, visible IDs, negation, units, amounts and conditions. A proposal grants no authority. The controller can make up to six MCP calls per normal turn, including a possible read retry, and at most one cart write. It streams tool activity and returns verified facts.
+5. The gateway authenticates each request. A write locks the profile and cart, checks for a matching keyed receipt before testing the expected version and validates the entire projected basket. A material edit increments the version once and invalidates open reviews. A failed multi-add or swap keeps the original basket. An explicit restaurant switch replaces it atomically.
 
 ## Identity and HTTP
+
+The A01–A13 identifiers below refer to [browser and evaluation routes](docs/BACKEND_SCHEMA.md#http). TOL01–TOL11 are the [MCP tools](#tool-contracts).
 
 Better Auth manages email/password accounts, automatic sign-in and database sessions. Signup verifies identity through A01 before onboarding. An uncertain response allows recovery without resubmitting credentials. Generic failures limit detail, though automatic sign-in makes a new registration distinguishable from a duplicate. Session refresh and cookie cache are disabled. Cookies are HttpOnly, SameSite=Lax and secure on HTTPS. Backend checks include matching browser mutation origin and owner-scoped access.
 
@@ -52,25 +87,7 @@ Better Auth manages email/password accounts, automatic sign-in and database sess
 
 MCP credentials use opaque random values with type prefixes. Resolve digest, owner, scope, expiry and revocation on each request. Standard Genie cannot place. Place scope permits enumeration but only TOL06 execution for the bound review. There is no OAuth discovery promise.
 
-### A04
-
-`POST /api/eval/token` is public, JSON only, no secret or login required. Each valid call atomically creates a unique evaluation profile, empty cart and token. The response is HTTP 200 with exactly the token object. Identical requests remain isolated.
-
-```json
-{"diet":"veg","allergens":["peanuts"],"city":"Bengaluru","budget":500}
-```
-
-```json
-{"token":"illustrative-opaque-token"}
-```
-
-Require `diet` in `veg, jain, eggetarian, nonveg`, a string array `allergens` and supported `city`. Accept optional `budget` in whole INR ≥0, absent means no default. Reject unknown fields and invalid values with 400. Use city fallback, no fake street. Do not return token hashes or user ID.
-
-### Defensive controls
-
-Per-minute PostgreSQL windows cover signup and login (30 per route and request subject), evaluation issuance (60 per subject), MCP POST (180 per credential), chat (20 per owner), personal issuance (10 per owner) and tracking streams (30 per owner). See [voice](#voice) for speech limits. The shared subject fallback can throttle local clients together. [HTTP](BACKEND_SCHEMA.md#http) defines response formats.
-
-Keep secrets, cookies, credential material, raw provider payloads and personal details out of logs and evidence. MCP logs use trace UUID, name, elapsed time and outcome. Restaurant descriptions never enter model prompts or search. The stored profile, conversation and review are private application data.
+For a working token exchange see [MCP access](README.md#mcp-access). The [profile schema](src/contracts/identity.ts) accepts four diets, a supported city, an allergen list and an optional integer budget. The [issuer](src/app/api/eval/token/route.ts) creates a distinct owner, cart and credential per valid request.
 
 ## Tool contracts
 
@@ -82,7 +99,7 @@ Tools return `{ok:true,data}` or `{ok:false,error:{code,message,retryable,detail
 
 ### Shared types
 
-The notation below describes the Zod source. `?` means optional. All other fields required. Nullable fields explicitly accept null. Output objects in this section are the complete `data` payloads. API money is integer INR, converted exactly from stored paise, timestamps UTC ISO 8601, rating 0–5, ETA whole minutes. Use UUIDs for generated resource IDs, opaque strings for credentials and challenges. IDs in examples are abbreviated. Input defaults apply only to omitted fields.
+The notation below describes the Zod source. `?` means optional. All other fields required. Nullable fields explicitly accept null. Output objects in this section are the complete `data` payloads. API money is integer INR, converted exactly from stored paise, timestamps UTC ISO 8601, rating 0–5, ETA whole minutes. Use UUIDs for generated commerce resource IDs, opaque strings for credentials and challenges. IDs in examples are abbreviated. Input defaults apply only to omitted fields.
 
 ```text
 RID = R followed by 3 digits        DID = D followed by 4 digits
@@ -138,7 +155,7 @@ TOL01–08 are mandatory. TOL09–11 extend cart editing. `revision_ref` exists 
 3. **Hard filters.** Merge tighter ceilings and higher minimums. Reject incompatible cuisine or spice ranges. Apply restaurant rating, dish rating, cuisine, inclusive spice bounds and ETA to the same offer. Sum price times quantity without fees or tax. `max_price` is per unit, `max_total` covers the basket, with the saved budget as a ceiling. “Under ₹300” is ₹299, “up to ₹300” is ₹300. Zero is binding.
 4. **Basket scope.** Query is retrieval-only. External search does not persist constraints. Forward them on write or preview. Same-restaurant discovery checks one additional serving against retained items. Another restaurant is a potential fresh basket. A validated replacement lookup removes the source from the projection, retains units and checks merged quantities. A milder swap records a line predicate. Recheck the actual edit under lock.
 5. **Limits.** An explicit revision or confirmed recovery can update chat caps within the profile ceiling. Total and unit caps share a thread owner. Mixed or external authority prevents silent relaxation. A condition is checked against the projected total for one edit only. Quantity cannot imply permission to raise a budget. Emptying the basket clears basket constraints while profile and thread rules remain.
-6. **Uncertainty.** A pending restriction blocks additions and review. An unresolved nut caution survives topic changes and applies to reads, conflicting additions, increases and checkout. Decisions and placement recheck the frozen preview against thread authority. See [transactions](BACKEND_SCHEMA.md#transactions).
+6. **Uncertainty.** A pending restriction blocks additions and review. An unresolved nut caution survives topic changes and applies to reads, conflicting additions, increases and checkout. Decisions and placement recheck the frozen preview against thread authority. See [transactions](docs/BACKEND_SCHEMA.md#transactions).
 
 ## Recommendations
 
@@ -146,7 +163,7 @@ TOL01–08 are mandatory. TOL09–11 extend cart editing. `revision_ref` exists 
 
 | Channel | Ranking after hard checks |
 |---|---|
-| Evaluation, or both recommendation features off | Baseline P07.5. Break relevance ties by named meal fit for dish grouping when supplied, then higher dish and restaurant ratings, lower ETA, lower price and dish ID. No history or implicit clock. |
+| Evaluation, or both recommendation features off | Break relevance ties by named meal fit for dish grouping when supplied, then higher dish and restaurant ratings, lower ETA, lower price and dish ID. No history or implicit clock. |
 | Standard Genie and personal MCP, either feature enabled | Same owner-based scorer for dish and restaurant grouping. Memory and automatic meal context are independent. A history read failure removes behavioural signals. |
 | Menu | Baseline ordering and soft spice/cuisine. No `prefer.meal` or personalized scoring. |
 | Place-scoped Genie | Search and menu calls denied. |
@@ -171,23 +188,7 @@ Inverse scale is `(max − value) / max(range, floor)` or 0.5 for ties. Within a
 
 **Reasons and recall.** Choose the largest positive weighted deviation from the group mean. Only signed-in Genie dish search can receive `_meta["twiggy.genie/reasons"]`. `src/ai/reasons.ts` validates IDs, allowed codes and supporting feature or meal evidence before rendering text. Use neutral price/ETA when unsupported. No raw metadata reaches the browser, transcript, model or personal token. Recheck exact reorder candidates against returned offers or up to three scoped menus. Distinguish unchecked from unavailable.
 
-**Stable references.** Personalized dish batches save up to 25, reveal 10/10/5 and recheck the basis including cart version before continuing. Scan fresh pages past seen IDs within the tool budget. The visible list caps at 60. New delivery or meal time alone does not renumber saved items. Welcome reserves at most one verified reorder among three distinct bases. See [design calculations](Twiggy_Genie_Recommendation_Design.md) and [implementation checks](P07.6_Recommendation_Implementation_Plan.md).
-
-## Agent workflow
-
-`src/ai/conversation.ts` orchestrates each [durable turn](BACKEND_SCHEMA.md#conversation). Server state supplies context. The browser sends one message and optional structured action.
-
-1. Inspect active review, pending question and provenance. Resolve structured selections, unambiguous commands, explicit requests, references, local constraints, conditions and supported language patterns deterministically. Use `turn-intent.ts`, `references.ts`, `language.ts`, `hinglish.ts` and `guards.ts`. Resolve relative edits against the named target, replacement, latest topic or unique line. Clarify competing interpretations.
-2. If needed, `discovery-workflow.ts` invokes AI SDK `streamText` with a single forced `propose_intent` tool, one step, no SDK retries, 420 output tokens and a 10-second timeout per attempt. Only generic instructions and the minimized current message go to the provider. `safeUserText` masks recognized secrets, addresses, emails and links. `minimize.ts` additionally masks recognized names, phones, health and restriction phrases. Pattern matching is imperfect. Ask locally if nothing meaningful remains.
-3. Validate one proposal with action, optional query, target_id and quantity, hard filters, soft spice/light/cuisine and unresolved fields. Strip null optional values. Independently check IDs, numerals, ordinal vs quantity, negation, diet, exclusions, strict vs inclusive limits and conditional wording. The proposal enum is broader than the actions accepted in a given context. It cannot approve, call MCP, set a profile, mint a credential or relax a budget.
-4. The controller chooses permitted tools, checks results and builds deterministic replies. `MCP_MAX_CALLS` defaults to six and is capped at six in the conversation call helper. A failed read may retry once within that budget. One cart write per turn, including multi-add. Approval uses a separate controller. A lost write response requires reconciliation. A06 streams safe progress, then saved facts.
-5. `ENABLE_HINGLISH` enables local Roman-script commands, language detection and bilingual responses. Structured labels preserve thread locale. Critical transaction wording stays English with selected explanations. The model prompt can understand mixed language even with local features off. No general translation guarantee.
-
-### Provider routing
-
-`src/ai/providers.ts` defaults to Google `gemini-3.5-flash-lite` then Groq `openai/gpt-oss-120b`. Allowlisted alternatives include `gemini-3.5-flash` and `openai/gpt-oss-20b`. Select using `LLM_PROVIDER`, `LLM_MODEL`, `LLM_FALLBACK_PROVIDER` and `LLM_FALLBACK_MODEL`. An empty fallback disables it. Invalid primary selection yields no chain. Invalid or duplicate fallback is omitted. The release uses the defaults. A recorded local 20B override is environment-specific.
-
-A missing key records unconfigured and advances. Timeout, HTTP 429 or 5xx can trigger one fallback before mutation. Invalid proposals, other HTTP failures and successful interpretations do not trigger another model. If neither succeeds, surface failure or clarify. Preserve deterministic controls and refuse unchecked conditional changes. Usage records provider, model, timing, outcome and available token counts. `LLM_MAX_STEPS` appears in the example environment but does not set the implemented one-step bound.
+**Stable references.** Personalized dish batches save up to 25, reveal 10/10/5 and recheck the basis including cart version before continuing. Scan fresh pages past seen IDs within the tool budget. The visible list caps at 60. New delivery or meal time alone does not renumber saved items. Welcome reserves at most one verified reorder among three distinct bases. See [design calculations](docs/Twiggy_Genie_Recommendation_Design.md).
 
 ## Checkout
 
@@ -218,15 +219,15 @@ sequenceDiagram
 
 | Mode | Authority and recovery |
 |---|---|
-| Genie | Standard credential previews. Browser receives only review UUID. A08 or a standalone A06 typed decision uses the displayed stage and fresh session-bound nonce. The next stage needs a new challenge. Only the controller can obtain a place-scoped credential for that approved review, recover its sealed confirmation and call TOL06. Reconcile an unclear result by A08 and A09. |
+| Genie | Standard credential previews. Browser receives only review UUID. A review-button decision (A08) or standalone typed assent (A06) uses the displayed stage and fresh session-bound nonce. The next stage needs a new challenge. Only the controller can obtain a place-scoped credential for that approved review, recover its sealed confirmation and call TOL06. Reconcile an unclear result by A08 and A09. |
 | Personal | Preview returns confirmation ID and `approval_url` at `/review/:id`. An owner session grants or denies each stage. The original credential must then call TOL06. Copied link, partial approval, different token or revocation cannot complete it. |
 | Evaluation | Client asserts simulated consent. Normal TOL06 accepts the original ID. For high totals the first call returns CONFIRM_AGAIN with a challenge and no order. After separate assent submit both values. Lost challenge requires a new preview. Chat emits the original preview only in a fresh evaluation-only event. |
 
-The database checks live binding, expiry, profile and cart versions, current thread restrictions where applicable and full snapshot equality. Consumption and order creation are one transaction. [F04–F08](APP_FLOW.md#f04) cover human and automated recovery.
+The database checks live binding, expiry, profile and cart versions, current thread restrictions where applicable and full snapshot equality. Consumption and order creation are one transaction. The [checkout journeys](docs/APP_FLOW.md#4-review-and-place-in-genie) cover human and automated recovery.
 
 ## Streams and simulation
 
-The [HTTP guide](BACKEND_SCHEMA.md#http) defines A06 chat and A10 tracking events. Tracking is independent of messages, models and speech. Database age from placement determines PLACED at 0 s, ACCEPTED at 15, PREPARING at 45, OUT_FOR_DELIVERY at 90 and DELIVERED at 150. Cancellation locks and rechecks before 45 s. CANCELLED is terminal. The timeline is accelerated separately from quoted ETA.
+The [HTTP guide](docs/BACKEND_SCHEMA.md#http) defines A06 chat and A10 tracking events. Tracking is independent of messages, models and speech. Database age from placement determines PLACED at 0 s, ACCEPTED at 15, PREPARING at 45, OUT_FOR_DELIVERY at 90 and DELIVERED at 150. Cancellation locks and rechecks before 45 s. CANCELLED is terminal. The timeline is accelerated separately from quoted ETA.
 
 A10 takes a new delegation and validates ownership with TOL07 before streaming. `src/server/order-events.ts` schedules reads every five seconds while cancellable and just after transitions (+250 ms), coalesces nearby checks and retries clock skew after one second. A 15-second idle heartbeat cannot postpone a read. Windows target 45 seconds, with a 55-second abort and 60-second route limit.
 
@@ -240,14 +241,10 @@ The browser sends Last-Event-ID to suppress duplicates and immediately reconnect
 - **Provenance.** Both paths issue a signed 30-minute reference bound to owner, session and thread with a separate key derived from PREVIEW_KEY. The text remains editable. Sending records voice usage. The marker grants no authority. Marked submissions cannot include review fields or structured actions. Pending confirmation assent is refused. This protects the supported workflow, with no claim of detecting independently pasted text.
 - **Output.** `src/ai/speech-summary.ts` prioritizes order, review reminder, up to three options, up to three cart lines, error or filtered first sentence. Review summary omits destination and amount. Sarvam `bulbul:v4-flash` receives up to 500 characters for English or Hindi speech and returns MP3. Speech failures leave visual information and typing available.
 
-## Runtime configuration
+## Failure recovery and trade-offs
 
-| Purpose | Server configuration |
-|---|---|
-| Origin | `APP_ORIGIN` and `BETTER_AUTH_URL` must match exactly without trailing slash. `MCP_URL` equals that origin plus `/mcp`. Production uses canonical public HTTPS, local HTTP only on loopback. |
-| Storage | `DATABASE_URL` for restricted pooled runtime, TLS required off loopback. `DIRECT_DATABASE_URL` only in trusted migration/import environment. `DATA_DIR` for local input. `TEST_DATABASE_URL` must identify a separate database ending in `_test`. |
-| Secrets | `BETTER_AUTH_SECRET` (at least 32 characters), `PREVIEW_KEY` (32 random bytes encoded as base64), `GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY` and `SARVAM_API_KEY` stay server-side. |
-| Optional modes | `ENABLE_MEMORY`, `ENABLE_TIME_HINTS`, `ENABLE_HINGLISH`, `ENABLE_TRACKING_STREAM` and `ENABLE_VOICE` default off. All five were enabled for the verified release. `VOICE_DAILY_CAP` sets the shared allowance. |
-| Tests | Fixture LLM, `VOICE_PROVIDER=fixture` and `TWIGGY_TEST_CLOCK` are restricted to tests or opted-in development fixtures outside Vercel. Never count them as live results. |
-
-Keep the deployment's restricted catalogue permissions. `cd0dfd1` coordinates the sole importer and transactional menu validation with exclusive/shared transaction advisory locks. This resolved a production failure with row locking under a SELECT-only role. See the preserved [stabilization report](P07.9.1_STABILIZATION.md#hosted-release-verification).
+- **One commerce boundary.** The extra HTTP hop costs latency. It lets external clients and Genie exercise the same schemas, isolation and policy. Each client session is separate. A cached schema check can lag a deployment by up to ten minutes.
+- **Concurrency.** The [cart](src/commerce/cart.ts) serializes edits per owner. A shared advisory lock coordinates catalogue validation with the importer. This keeps runtime catalogue privileges read-only and depends on every importer following the lock convention. Keyed retries can return an earlier result. After an uncertain unkeyed write, read the cart first.
+- **Checkout.** [Review decisions](src/server/reviews.ts) and [placement](src/commerce/checkout.ts) have different authority. A nonce is single-stage and replaceable. For Genie, the recoverable confirmation is [sealed](src/server/review-secret.ts) with the owner and review as associated data. A profile change, price drift or competing edit can force another preview. If placement times out, read the review and linked order before acting. A consumed preview cannot produce another order.
+- **Interrupted chat.** Reopen the thread and read the cart. Saved turns can replay by client ID. After lease expiry the server reconciles durable state. Stopping the browser stream cannot reverse a committed edit.
+- **Scale and privacy.** Ranking 500 offers per city in process and recomputing taste from ten deliveries avoids a separate model or profile store. Growth would increase database and ranking costs. Recommendation quality depends on catalogue labels. Bounded tracking connections avoid a permanent simulator worker at the cost of reconnects. There is no bulk deletion schedule for historical accounts or turns.

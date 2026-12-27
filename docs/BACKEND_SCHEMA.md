@@ -1,10 +1,8 @@
-# Twiggy Genie | Database and API contracts
+# Database and API contracts
 
-**05 / 06 · P07.10 · P07.9.1 implementation**
+[Architecture and MCP](../ARCHITECTURE.md) · [Journeys](APP_FLOW.md) · [Interface](UI_UX_DESIGN.md) · [Verification](../README.md#verification)
 
-[Architecture and MCP](TRD.md) · [Journeys](APP_FLOW.md) · [UI consumers](UI_UX_DESIGN.md) · [Verification](IMPLEMENTATION_PLAN.md#verification)
-
-The Drizzle definitions in `src/db/schema` and four SQL migrations in `drizzle` define 17 application tables. `0000_p02_identity_catalogue` includes carts, `0001_p03_durable_discovery` adds threads and turns, `0002_p04_cart` adds lines and edit receipts, and `0003_p05_checkout` adds reviews and orders. Later features use existing columns and derived reads. No separate taste profile, tracking event log, payment, audio or embedding table.
+The Drizzle definitions in [src/db/schema](../src/db/schema/) and four SQL migrations in [drizzle](../drizzle/) define 17 application tables. `0000_p02_identity_catalogue` includes carts, `0001_p03_durable_discovery` adds threads and turns, `0002_p04_cart` adds lines and edit receipts, and `0003_p05_checkout` adds reviews and orders. Later features use existing columns and derived reads. No separate taste profile, tracking event log, payment, audio or embedding table.
 
 ## Ownership map
 
@@ -36,7 +34,7 @@ erDiagram
 ```
 
 
-Verification records and rate counters stand alone. Account onboarding can precede profile creation. Evaluation profiles have no login. Repositories enforce ownership with scoped predicates and composite foreign keys. A caller cannot choose an owner. The diagram shows application cardinalities, including one cart per initialized profile.
+Verification records and rate counters stand alone. Registration precedes profile creation. Evaluation profiles have no login. Repositories enforce ownership with scoped predicates and composite foreign keys. A caller cannot choose an owner. The diagram shows application cardinalities, including one cart per initialized profile.
 
 ## DDL conventions
 
@@ -74,8 +72,8 @@ rate_windows
   PK(bucket,subject_digest,minute)
 ```
 
-- Better Auth owns the four text-ID tables. Account and session index `user_id`, verification indexes `identifier`. Passwords and auth tokens stay outside profile responses. Email/password signup auto-signs in. [Session and bearer boundaries](TRD.md#identity-and-http) apply to each request.
-- `web` requires an auth user and a trimmed address of 1–240 characters. `eval` has neither. Profile revisions are nonnegative. City, diet and allergen domains follow [shared types](TRD.md#shared-types) and the six cities below. Arrays exclude nulls. The API normalizes case, spaces, hyphens, peanuts, tree nuts, milk and eggs, sorts and deduplicates up to 50 supplied entries. Unknown values fail validation.
+- Better Auth owns the four text-ID tables. Account and session index `user_id`, verification indexes `identifier`. Passwords and auth tokens stay outside profile responses. Email/password signup auto-signs in. [Session and bearer boundaries](../ARCHITECTURE.md#identity-and-http) apply to each request.
+- `web` requires an auth user and a trimmed address of 1–240 characters. `eval` has neither. Profile revisions are nonnegative. City, diet and allergen domains follow [shared types](../ARCHITECTURE.md#shared-types) and the six cities below. Arrays exclude nulls. The API normalizes case, spaces, hyphens, peanuts, tree nuts, milk and eggs, sorts and deduplicates up to 50 supplied entries. Unknown values fail validation.
 - Coordinates must be paired, within ±90/±180 and, for web saves with a point, within 50 km of the catalogue city centre. Null selects the city estimate. Optional budget spans ₹0–10,000,000.
 - `genie` requires a session. Standard delegation may carry a thread. Place scope requires both thread and review. Composite owner/thread and owner/review foreign keys cascade on deletion. `personal` and `eval` have matching scopes with no session, thread or review reference. Only personal has a printable 1–40 character label. Unique 32-byte digest, expiry after issuance, owner/kind and expiry indexes.
 - `rate_windows` records positive hits by bucket, 32-byte subject digest and window start. Atomic upsert uses a minute or the shared speech day in the same indexed `minute` column. Request subjects use validated Vercel forwarding data in deployment or a shared unattributed bucket.
@@ -104,7 +102,7 @@ receipts
   created_at ts=now, PK(owner_id,request_id)
 ```
 
-IDs, diet flags and numeric ranges follow [tool types](TRD.md#shared-types). Jain-friendly implies veg. Spice includes zero, preparation 1–240 minutes, price band 1–4, quantities 1–50 and prices positive. City/open/cuisine/rating and restaurant/price indexes support discovery. Duplicate names remain distinct. `receipts.created_at` is indexed.
+IDs, diet flags and numeric ranges follow [tool types](../ARCHITECTURE.md#shared-types). Jain-friendly implies veg. Spice includes zero, preparation 1–240 minutes, price band 1–4, quantities 1–50 and prices positive. City/open/cuisine/rating and restaurant/price indexes support discovery. Duplicate names remain distinct. `receipts.created_at` is indexed.
 
 `hard` and `predicates` are JSON objects for basket-wide and line-specific constraints. `cap_thread_id` references an owned conversation. Total and per-unit caps share this provenance. External or mixed contributions can leave a cap without a revising thread. A null restaurant requires empty hard constraints and no cap owner. Composite references keep all lines at one restaurant. Version starts at zero. Cart edit receipts deduplicate requests and are separate from customer order receipts.
 
@@ -204,11 +202,11 @@ Use the supplied ZIP’s `twiggy_genie_v1` directory outside publicly served ass
 | Placement | Recheck live credential, locked bound preview, current values, approvals and database time. High-value evaluation stage one only issues a challenge. Final placement inserts order and lines, consumes preview, clears secret material, stales peers, empties and versions cart and updates the bound thread. A replay yields ALREADY_PLACED with owned order ID. |
 | Cancellation or revocation | Lock owned order and sample database time before cancellation. Already cancelled is idempotent. Late returns TOO_LATE. Token revocation invalidates bound personal previews. Logout invalidates session-bound Genie previews and ends delegation. |
 
-Closing a preview clears challenge and recoverable confirmation material. Expired reviews are retired on access. Bulk retention for old identities, credentials, turns, counters and receipts remains deferred (TG-022). No cleanup command or scheduled deletion guarantee exists.
+Closing a preview clears challenge and recoverable confirmation material. Expired reviews are retired on access. Bulk retention for old identities, credentials, turns, counters and receipts is manual. No cleanup command or scheduled deletion guarantee exists.
 
 ## HTTP
 
-All paths below are relative to the configured origin. `:id` and cursors are UUIDs. `?` marks optional input. Unless stated, use the signed-in web session and a completed profile. Browser writes require matching Origin. A05/A06 also accept the original evaluation bearer without cookies. An Authorization header there selects evaluation authentication, never personal MCP or a cookie fallback. A04 is public. [TOL01–11](TRD.md#tool-contracts) are the only public MCP commerce tools.
+All paths below are relative to the configured origin. `:id` and cursors are UUIDs. `?` marks optional input. Unless stated, use the signed-in web session and a completed profile. Browser writes require matching Origin. A05/A06 also accept the original evaluation bearer without cookies. An Authorization header there selects evaluation authentication, never personal MCP or a cookie fallback. A04 is public. [TOL01–11](../ARCHITECTURE.md#tool-contracts) are the only public MCP commerce tools.
 
 The common JSON reader requires `application/json`, valid UTF-8 and at most 16,384 bytes. Private JSON and streams use no-store. Success shapes below are direct unless prefixed **wrapped**, which means `{ok:true,data:...}`. Typical failure is `{ok:false,error:{code,message,retryable,details?}}`. A01 uses `{code,message}`. Invalid input is generally 400, missing identity 401, wrong origin or incomplete onboarding 403, inaccessible resource 404, version or review conflict 409, policy refusal 422, rate limit 429 and dependency failure 503. Follow returned codes and Retry-After where supplied. Reconcile uncertain writes before retrying.
 
@@ -220,7 +218,7 @@ The common JSON reader requires `application/json`, valid UTF-8 and at most 16,3
 | A01 · GET `/api/auth/get-session`, POST `/api/auth/sign-out` | Session read → `{user,session:{id,expiresAt}}` or null. Sign-out → `{success:true}` and cookie update. |
 | A02 · GET, PUT `/api/profile` | Session only. GET → BrowserProfile or `{onboarding_required:true}`. PUT `{city,address,diet,allergens,budget?,lat?,lng?,revision?}` → BrowserProfile with all fields and current revision. Omit revision on creation, match on edit. Omitted or null budget clears it. Coordinate pair nullable. STALE_PROFILE 409, INVALID_LOCATION 422. |
 | A03 · GET, POST `/api/tokens`, DELETE `/api/tokens/:id` | GET → `{tokens:[{id,label,expires_at,revoked}]}`. POST `{label}` → 201 `{id,token,expires_at}` once. DELETE → `{revoked:true}`. |
-| A04 · POST `/api/eval/token` | `{diet,allergens,city,budget?}` → 200 `{token}` only. Budget may be omitted, never null. [Official example](TRD.md#a04). |
+| A04 · POST `/api/eval/token` | `{diet,allergens,city,budget?}` → 200 `{token}` only. Budget may be omitted, never null. [Official example](../README.md#mcp-access). |
 | A05 · GET, POST `/api/conversations` | GET with optional `cursor` → `{conversations:[{id,title,revision,updated_at}],next_cursor}`. POST `{}` or `{reuse_empty:true}` → `{id,revision}`. Reuse serializes on owner and looks for an untouched thread. |
 | A05 · GET `/api/conversations/:id` | Optional turn `cursor` → `{id,revision,state,turns,next_cursor,receipt_ids?,evidence?}`. Pages of 20, latest first for threads and chronological within each turn page. Null cursor ends pagination. First web page with lastOrderId can include up to 20 owned orders linked by thread previews, oldest of those first. |
 
@@ -270,7 +268,7 @@ A saved failure can finish with done. CHECK_CART, lost lease, abort or stream fa
 
 A07 `view` takes `{}`. Other actions require `expected_version`. `preview` needs only that field. Add `dish_id` for `remove`, also `quantity` for `set`, or `replacement_id` for `swap`. For `add` send `dish_id` with optional quantity (default 1) and replace_cart (default false). The browser cannot supply arbitrary filters, additional_items or a budget revision via A07. REST edit client_id becomes the MCP request_id. For multi-item chat edits use A06.
 
-A10 authenticates and tracks before opening the stream. A `status` event carries `{order_id,status,cancellable,placed_at,checked_at}` with ID `<order_id>:<status>`. A matching Last-Event-ID can yield `verified{order_id,checked_at}`. Heartbeat comments carry no business state. `end{reason}` is terminal, window or unavailable. A disconnect can preempt end. [Timing and reconnect](TRD.md#streams-and-simulation) differ from chat.
+A10 authenticates and tracks before opening the stream. A `status` event carries `{order_id,status,cancellable,placed_at,checked_at}` with ID `<order_id>:<status>`. A matching Last-Event-ID can yield `verified{order_id,checked_at}`. Heartbeat comments carry no business state. `end{reason}` is terminal, window or unavailable. A disconnect can preempt end. [Timing and reconnect](../ARCHITECTURE.md#streams-and-simulation) differ from chat.
 
 ### Speech
 
@@ -279,4 +277,4 @@ A10 authenticates and tracks before opening the stream. A `status` event carries
 | A12 · POST `/api/voice/transcribe` | Multipart `conversation_id, audio, duration_ms` → **wrapped** `{text,uncertain,latency_ms,draft}`. For browser recognition send JSON `{conversation_id,source:"browser"}` → **wrapped** `{draft}` only. |
 | A13 · POST `/api/voice/speak` | `{conversation_id,turn_id}` for an owned complete reply → **wrapped** `{display,locale,mime,audio,latency_ms}` with base64 MP3 and en/hi summary. No arbitrary text input. |
 
-Speech routes have 30-second limits. Feature off gives 404 on valid requests. Audio over 2 MiB or time limit gives 413, unsupported input 415 or 422, empty transcript or nothing to read 422, busy/rate limited 429, quota or unavailability 503. No provider error bodies. Observe the [voice controls and quotas](TRD.md#voice).
+Speech routes have 30-second limits. Feature off gives 404 on valid requests. Audio over 2 MiB or time limit gives 413, unsupported input 415 or 422, empty transcript or nothing to read 422, busy/rate limited 429, quota or unavailability 503. No provider error bodies. Observe the [voice controls and quotas](../ARCHITECTURE.md#voice).

@@ -34,3 +34,18 @@ intents.json
 *.tsbuildinfo
 /next-env.d.ts
 .DS_Store
+
+# Local planning, execution notes and submission instructions
+/docs/IMPLEMENTATION_PLAN.md
+/docs/P07.6_Recommendation_Implementation_Plan.md
+/docs/P07.9.1_initial.md
+/docs/P07.9.1_PROGRESS.md
+/docs/P07.9.1_STABILIZATION.md
+/docs/P08_PROGRESS.md
+/docs/P09_PROGRESS.md
+/docs/P10_PROGRESS.md
+/docs/PRD.md
+/docs/TRD.md
+/docs/Twiggy_Genie_P07.7-P07.9_Implementation_Plan.md
+/docs/Twiggy_P10_1.md
+/docs/Twiggy_P10_2_Submission_Only.md

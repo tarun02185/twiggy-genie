@@ -1,90 +1,30 @@
-# Twiggy Genie | Personalized recommendations
+# How Genie recommends dishes
 
-**Final design for P07.6 · 23 December 2026 · Baseline P07.5 · Revised 23 December 2026: personal MCP credentials receive personalization**
-
-Genie should help a customer find a meal that fits today’s request, remember what they have ordered before and offer useful ideas at different times of day. A recommendation never changes the cart. The customer still chooses, reviews and confirms the order.
-
-| Capability | Customer experience | Evidence to demonstrate |
-|---|---|---|
-| Personalization | Two customers can see different dishes for the same broad request. | Hold eligibility and time fixed, then vary only the customer's history. |
-| Preference memory (G2) | A previous order can reappear in a new chat with a truthful reason and current price. | Complete a delivery, start another chat and check the exact offer. |
-| Time-based suggestions (bonus) | A first-time user can get breakfast or snack ideas without providing a history. | Compare the same eligible candidates at 10:30 and 17:00 India time. |
-
-The weights, food families and meal labels below are testable design choices. Section 6 gives a numerical example with real catalogue offers and hypothetical histories. No deployment or measured improvement in ordering behaviour is claimed.
+The [search tool](../ARCHITECTURE.md#tool-contracts) applies hard constraints first. It then orders eligible dishes using the current request, optional history and meal context. A recommendation never changes the cart. The [scoring example](#6-worked-comparison-using-real-offers) uses catalogue offers and hypothetical histories. The weights are design choices. No increase in ordering or user satisfaction has been measured.
 
 ## 1. Who receives personalized results?
 
-**Every authenticated customer channel gets the new ranking: a verified, signed-in Genie session and a live personal MCP token.** Both belong to the same customer account, profile, cart and order history, so preference memory is shared across channels. A customer who often orders Mysore Masala Dosa through Genie gets that history when asking Claude for breakfast through a personal token, and an order completed through Claude informs later Genie suggestions. The MCP server resolves the credential, live session where applicable, owner and scope before selecting a ranking path. Eligibility comes only from the verified server-side credential type and owner. A caller cannot activate or suppress personalization by supplying a name, user ID, flag, prompt or extra parameter, and external assistants need not ask for it. There is no `prefer.personalized` input and no new tool.
+The server chooses the ranking path from the authenticated credential. Callers cannot select another owner or turn on private explanations through tool input.
 
-| Principal or operation | Behaviour |
+| Channel | Ranking and visibility |
 |---|---|
-| Standard delegated Genie credential for a signed-in web customer | When a recommendation feature is enabled, apply the new ranking to eligible `search_restaurants` discovery, with `group:"dish"` and with the default restaurant grouping. Uses the owner's delivered history and the clock under the feature switches. Receives private reasons in `_meta` (dish grouping). |
-| Personal MCP token, including several tokens issued to the same customer | Same ranking as Genie under the same feature switches, with the same engine, history and clock, for both groupings. History is the owner's, so every valid token of that owner shares it; it is never keyed by token. Never receives private reasons, history, vectors, counts or scores; results use the ordinary public response. External checkout and approval are unchanged. |
-| Evaluation bearer, including evaluation chat | Preserve P07.5 ordering for calls without a named meal. No history lookup and no clock signal. An explicitly supplied meal can reorder otherwise equal dish matches. No private reasons. Never branch on fixture IDs or inferred test traffic. |
-| Full menus, replacements, cart and checkout | Preserve existing behaviour. A placement-only Genie credential has no discovery access. |
-| Missing, invalid, expired or revoked credentials | Use existing authentication failure handling. Revoking one personal token stops that token at once and deletes no history. |
+| Signed-in Genie | The standard delegated credential can use both ranking features. Only personalized dish searches can return private supporting evidence for explanations. |
+| Personal MCP | Tokens for the same account share its delivered history and the same ranking as Genie. The public response contains ordered offers without private reason codes, counts or vectors. |
+| Evaluation, including evaluation chat | Baseline ordering with no history or implicit time signal. A named meal can refine otherwise comparable dish results. |
+| Menu, cart and checkout | No personalized score. Placement-only credentials cannot search. Revoked and expired credentials fail authentication. |
 
-Keep `ENABLE_MEMORY` and `ENABLE_TIME_HINTS` independent; they apply identically to Genie and personal tokens. With both off and no named meal, preserve the P07.5 ranking for every credential. With either on, apply the new ranking for personalized credentials, including the broad-request dessert rule. Memory off means no history lookup or reorder card. Time hints off means no implicit clock input. An explicit meal is a caller preference and works independently of these switches.
+`ENABLE_MEMORY` controls history. `ENABLE_TIME_HINTS` controls the India clock. Either switch enables the customer scorer. With both off, all channels use the baseline. In either mode, `search_restaurants` accepts optional `prefer.meal` with `breakfast`, `lunch`, `snack` or `dinner`. A named meal replaces implicit time. On the baseline it affects dish grouping only. Menus and writes reject this search-only field.
 
-### Named meals in the search contract
-
-Add one optional input to the `search_restaurants` preference object, **`prefer.meal`**, accepting exactly `breakfast`, `lunch`, `snack` or `dinner`. Preserve existing spice and cuisine preferences. Use a search-specific schema so menus and write tools do not inherit the extension. Reject unsupported values through normal schema validation. The field never widens eligibility, grants personalization or becomes a basket restriction.
-
-- For a named meal, Genie sends the validated value on the actual MCP call. No active-turn lookup is needed. Preserve it across “show more” and same-request refinements. A new unrelated request starts without it.
-- When omitted, there is no new named-meal behaviour. Evaluation calls retain P07.5 ordering. Genie and personal tokens use their normal feature switches. Never insert a clock-derived default into the tool input.
-- For dish searches, use an explicitly requested meal’s H, M, L order once within otherwise comparable results. It overrides the implicit clock, including outside automatic hours. For evaluation callers, and for any caller while both features are off, this is the only extra ordering criterion, ahead of the original rating tie-breaks. It never enables the new numerical scorer, dessert demotion, historical lookup or private reasons for those callers, and their restaurant grouping stays unchanged. For personalized credentials with a feature on, the named meal is a relevance group inside the new ranking (Section 4) for both groupings.
-
-### Architecture
-
-```mermaid
-flowchart TD
-    A["Customer request"] --> B["Genie validates intent and active constraints"]
-    B --> C["MCP search with verified principal"]
-    D["External MCP client with personal token"] --> C
-    X["Evaluation client"] --> C
-    C --> E["Apply commerce policy to each offer"]
-    E --> F{"Genie or personal credential, feature on?"}
-    F -->|No: evaluation, or both off| G["Baseline with optional named meal"]
-    F -->|Yes| H["Group by current request relevance"]
-    I["Owner's delivered orders from every channel"] --> J["Compute taste and familiarity"]
-    J --> K["Score within each group"]
-    L["Named meal or India time"] --> K
-    H --> K
-    K --> P{"Grouping"}
-    P -->|dish| M["Diversify; reasons for Genie only"]
-    P -->|restaurant| Q["Best scored dish per restaurant, restaurants in that order"]
-    M --> N["Save a bounded list for chat"]
-    M --> R["Public result for personal token"]
-    Q --> R
-```
-
-Keep the existing Next.js, TypeScript, PostgreSQL and MCP architecture. Genie still calls the real HTTP MCP endpoint. The LLM can interpret open-ended phrases, including “aaj kuch alag chahiye”. The controller validates critical details. Ranking and reason selection need no extra model calls.
-
-### Private reasons in MCP results
-
-On successful, personalized signed-in Genie dish searches only, put per-offer reason codes in the top-level MCP tool result’s **`_meta`** field under `twiggy.genie/reasons`. Key entries by returned dish ID. Choose from affinity, spice, meal, rating, speed, affordability and familiarity. Carry only the minimal validated evidence needed for an owner-visible explanation. Never include raw history, addresses, profile fields, order IDs or vectors. Omit this key for personal tokens (even for the same owner), evaluation, unauthenticated requests, other tools, errors and baseline searches. Personal tokens receive personalized order only, through the existing public `content` and `structuredContent`, with no scores, codes, counts, history or vectors. Preserve unrelated protocol metadata.
-
-The trusted Genie adapter must extract and validate the private entry, then construct a separate allowlisted model result. Keep raw metadata and codes out of `content`, `structuredContent`, text mirrors, browser payloads, SSE, logs, traces, prompts and subsequent model context. Render approved human-readable reasons separately for the authenticated owner. Never echo the raw MCP result or save it in the transcript. If evidence is missing, invalid or references an absent ID, use neutral facts. Verify the actual HTTP boundary in both supported protocol modes.
-
-Reference for the result envelope and metadata keys — [MCP tool result schema](https://modelcontextprotocol.io/specification/2025-11-25/schema#calltoolresult) and [general metadata fields](https://modelcontextprotocol.io/specification/2025-11-25/basic#_meta).
+[Discovery](../src/commerce/discovery.ts) calls [ranking](../src/commerce/ranking.ts) and the [scorer](../src/commerce/recommend.ts). For eligible Genie requests the tool can return `_meta["twiggy.genie/reasons"]` keyed by dish ID. The [adapter](../src/ai/reasons.ts) checks IDs and evidence before sending a human-readable explanation. The public tool result, model input and browser trace omit raw metadata.
 
 ## 2. What customers see
 
-On a new empty chat, show **up to three distinct base dishes in total**. One of these places may be an **Order again** card. Keep the composer visible. Restore the saved thread on return. An active clarification, replacement or checkout review takes priority over new ideas.
+With a recommendation feature enabled, a new empty chat offers up to three distinct base dishes. A verified repeat or recent delivery can occupy one slot. Its base is excluded from the remaining slots, including different sizes and restaurant variants. Masala Dosa and Mysore Masala Dosa count as separate bases. If fewer eligible options exist, the welcome list can be shorter.
 
-| Situation | Response |
-|---|---|
-| First visit | Use current restrictions, meal context, ratings, price and ETA. Offer editable suggestions. Never invent a favourite or claim local popularity. |
-| One delivered order | If eligible, offer an exact item from it with “Ordered last time”. Give personal taste a small influence on the other cards. |
-| Clear repeated favourite | Reserve at most one card for “Your usual”. Fill the rest with distinct eligible alternatives. |
-| “My usual” with two plausible favourites | Ask which one. A display tie-breaker cannot resolve consent or intent. |
-| “Something nice” | Ask one focused preference question. Keep the cart unchanged. |
-| “Aaj dosa nahi, kuch alag chahiye” | Exclude the dosa family from this request, suppress its reorder card and retain the underlying history. |
-| “Mild today” after frequent spicy orders | Current taste takes precedence. Do not update a permanent preference from one request. |
-| Active basket | Prioritise compatible additions. Quote the projected basket total. A different restaurant still requires an explicit switch. |
-| New city, tighter cap, new allergy or unresolved caution | Recheck the exact historical offer. Hide it if ineligible. For a direct request, explain the conflict and offer verified alternatives. |
-
-If a card is reserved, **remove its entire base dish from the other welcome slots**, including sizes, combos and copies from other restaurants. Remove each subsequently selected base as well. Backfill from eligible alternatives, varying restaurants where possible. Show fewer cards when necessary. Keep variants accessible through a specific search or full menu. Masala Dosa and Mysore Masala Dosa are different bases in the same family.
+- A first-time visitor sees eligible options without a claim about prior taste.
+- A customer asking for a milder meal gets the current preference applied ahead of learned spice affinity.
+- A request for “my usual” with tied favourites prompts a choice. Reordering checks current availability, price, city and restrictions. A different restaurant still requires an explicit cart switch.
+- On return to a thread, existing options and unresolved questions take precedence over fresh suggestions. The customer chooses whether to add, review or approve.
 
 ## 3. How order history becomes a taste profile
 
@@ -116,7 +56,7 @@ The result lies between 0 and 1. If the user vector is absent or zero, omit affi
 - **Familiarity.** Use the fraction of total recency weight delivered by the candidate restaurant, counting each order once.
 - **Confidence.** Use $c=\min(n/5,1)$ for affinity and familiarity, where $n$ counts delivered orders in the window. Use $c_s=\min(n_s/5,1)$ for spice, where $n_s$ counts orders with savoury evidence. One qualifying order gives 20% of that signal’s full weight. Five give 100%.
 
-A savoury average can still hide a customer who likes both very mild and very spicy meals. Treat it as weak evidence and honour explicit instructions. Revisit a spice distribution only if tests show a persistent problem.
+A savoury average can still hide a customer who likes both very mild and very spicy meals. Treat it as weak evidence and honour explicit instructions.
 
 ### Exact reorder evidence
 
@@ -134,17 +74,17 @@ The v1 catalogue has 500 offers per city. Score all eligible offers in the serve
 
 Apply these rules in order for personalized discovery (signed-in Genie and personal tokens, with a feature on). The first applicable difference determines the order. Compute numerical scores within the resulting groups.
 
-1. Preserve explicit dish and restaurant matches, query relevance and current customer preferences from P07.5. A request for milder food outranks historical spice affinity.
+1. Preserve explicit dish and restaurant matches, query relevance and current customer preferences. A request for milder food outranks historical spice affinity.
 2. For suggestions and broad requests, put the five `dessert` bases in a lower group than otherwise comparable savoury dishes. This applies at breakfast, lunch, dinner **and with no meal signal**, including when time hints are off but memory is enabled. Apply this distinction before named-meal fit so an H dinner dessert cannot displace a comparable M savoury meal.
 3. Skip dessert demotion when the customer explicitly asks for dessert or the effective meal is snack. Determine the effective meal from `prefer.meal` first, otherwise from the enabled clock. For instance, dinner requested at 17:00 gets dinner rules. A snack requested at 13:00 gets snack rules. A specific dish search, such as Rasmalai, keeps its direct match. A verified dessert may still occupy the separate **Order again** slot.
 4. Apply named meal fit H before M before L, if supplied. Omit the implicit meal score in that case. A named meal never removes a lower-fit dish.
 5. Keep groups separate during ranking, diversity and pagination. Backfill from a lower group when higher groups cannot supply enough distinct eligible options. If desserts are the only eligible offers, keep them available and describe them honestly.
 
-For the MCP search, recognise broad discovery from the normalized request and catalogue match type. A welcome request or general recommendation with constraints such as price, diet, speed or spice is broad. An explicit dessert category, dessert cuisine or named sweet is dessert intent. Carry that intent through existing query or cuisine fields. Never depend on hidden chat state to infer it. Do not add a second public parameter.
+For the MCP search, recognise broad discovery from the normalized request and catalogue match type. A welcome request or general recommendation with constraints such as price, diet, speed or spice is broad. An explicit dessert category, dessert cuisine or named sweet is dessert intent. Carry that intent through existing query or cuisine fields. Never depend on hidden chat state to infer it.
 
 ### Restaurant grouping
 
-When `group` is omitted (restaurant grouping) for a personalized credential, apply the same relevance groups and scores to every eligible dish, then keep the first dish per restaurant in that scored order: the best eligible dish for this customer. Order restaurants by their chosen dish. This keeps one eligible result per restaurant, the existing response shape, `matching` count, offsets and eligibility filters, and lets explicit query relevance lead as before. Restaurant results are not round-robin diversified, because each restaurant already appears once. Evaluation callers and both-features-off keep the P07.5 restaurant path unchanged.
+When `group` is omitted (restaurant grouping) for a personalized credential, apply the same relevance groups and scores to every eligible dish, then keep the first dish per restaurant in that scored order: the best eligible dish for this customer. Order restaurants by their chosen dish. This keeps one eligible result per restaurant, the existing response shape, `matching` count, offsets and eligibility filters, and lets explicit query relevance lead as before. Restaurant results are not round-robin diversified, because each restaurant already appears once. Evaluation callers and both-features-off keep the baseline restaurant path unchanged.
 
 ### Score within a group
 
@@ -208,11 +148,13 @@ Use **Asia/Kolkata** on the server for a fresh request. Automatic suggestions an
 
 ### Mapping rules
 
+The [catalogue map](../src/commerce/dish-map.ts) defines the meal windows and the following rows.
+
 The v1 data has no meal labels. The following table fixes the assumptions for repeatable scoring. **H = 1.00, M = 0.75, L = 0.50.** The four columns are breakfast, lunch, snack and dinner. With an explicitly named meal, use H before M before L as a preference. No label is an exclusion.
 
 Strip a trailing `(Regular)`, `(Large)`, `(Special)` or `(Combo)` and then map `Veg Thali (Coastal)` to `Veg Thali`. Match the resulting base exactly after case and whitespace normalization. Retain the original display name, ID and offer metadata. All 91 coastal thali offers are vegetarian in the dataset even though their restaurant cuisine is Seafood. Cuisine and family labels must never determine diet or allergens.
 
-Each comma-separated tag is one family feature. Only the five rows with the `dessert` family are excluded from spice learning. For a future unknown base, use its own base coordinate, a unique fallback family and medium meal fit. Flag it for mapping review. Do not infer ingredients from any tag.
+Each comma-separated tag is one family feature. Only the five rows with the `dessert` family are excluded from spice learning. Unknown bases get their own base coordinate, a unique fallback family and medium meal fit. Do not infer ingredients from any tag.
 
 | # | Base dish | Family tags | Breakfast | Lunch | Snack | Dinner |
 |---:|---|---|:---:|:---:|:---:|:---:|
@@ -305,50 +247,7 @@ The 15-point spice weight gives zero separation here because all four offers are
 
 **Explanation checks.** For D2114 without history, rating contributes 3.84375 points above the group average. ETA contributes 3.5, so the reason is rating. The owner can see “Dish 4.7/5 · restaurant 4.6/5”. For D1815 after five deliveries, affinity contributes 12.5 points above average and wins. A separately reserved reorder card can cite its actual delivery count.
 
-These controlled calculations do not establish catalogue-wide quality. In a separate diagnostic, compare cold-start dinner suggestions across all six cities and four diets. Record how many distinct savoury options were available, the first card and the number of desserts in the top three. Report denominators, constraints and fallback cases. The reviewer’s earlier dessert counts describe a prior simulation and are not release targets.
 
-## 7. Acceptance checks
+## Verification
 
-Use fixed server clocks, independent owners and controlled histories. These are expected outcomes for later tests, separate from the official evaluation run.
-
-| ID | Test | Required result |
-|---|---|---|
-| R01 | Same search without a named meal, owner profile and cart at 13:00 and 17:00 for eval MCP and evaluation chat, and for personal MCP with both features off | Ordered IDs and page offsets match P07.5 when other inputs are fixed. Adding owned deliveries does not change these paths. No private reasons; no history reads for evaluation or with memory off. |
-| R02 | Signed-in Genie and personal MCP, one flag at a time and both off | History changes only memory-enabled ranking. Clock changes only time-enabled ranking. Both off with no named meal reproduces P07.5. An invalid credential fails authentication. |
-| R03 | Delivery and isolation | At 149 seconds the order contributes nothing. At 150 seconds it can affect the next fresh search without a tracking visit. Cancelled orders stay excluded. A second owner sees no evidence of the first. |
-| R04 | History weighting | Ten portions count once. Two variants of one base share one base contribution. An order aged 30 days has half the weight of a fresh order. Select ten orders before expanding lines. |
-| R05 | Taste and confidence | With one and five qualifying deliveries reproduce Section 6. Reverse the history in a separate controlled comparison and verify that the matching dish gains relative score. An explicit mild request still outranks incompatible historical taste. |
-| R06 | Dessert handling | Two spice-0 Rasmalai orders and two spice-4 dosa orders yield a savoury mean of 4 and spice confidence 0.4. Dessert-only history omits spice. A dessert candidate cannot win a spice explanation. |
-| R07 | Ratings, price and ETA | Rating means 3, 4 and 5 map to 0, 0.5 and 1. Clamp below 3. All else equal, a cheaper eligible offer never loses affordability because of past spending. Equal costs or ETAs give no relative advantage. |
-| R08 | Clock boundaries | At 09:59, 10:00, 11:59, 12:00, 15:59, 16:00, 18:59, 19:00, 22:59 and 23:00 expect none, breakfast, breakfast, lunch, lunch, snack, snack, dinner, dinner and none. Midnight and 01:59 are neutral. |
-| R09 | Named meal and clock override | Verify the HTTP call actually sends `prefer.meal` for each of the four named meals. At 10:30 and 23:30 a dinner request orders otherwise equivalent H, M and L matches in that order, with no implicit meal points. Omission preserves ordinary clock behaviour. Without a named meal, otherwise equal Masala Dosa and Bhel Puri switch order between 10:30 and 17:00. A named dish stays searchable. Closed offers remain excluded. |
-
-| R10 | Mapping coverage | Every one of the 3,000 offers resolves to exactly one of the 46 rows, including stacked coastal suffixes. Every row has family tags and four valid labels. All five dessert bases are excluded from spice learning. |
-| R11 | Reasons | Reproduce the two dominant reasons in Section 6. For an all-tie group, singleton or absent evidence, use neutral facts. A factual reorder label requires evidence for the exact ID. |
-| R12 | Reorder and duplicate handling | One prior delivery supports “Ordered last time”. A unique repeated leader supports “Your usual”. Tied favourites require clarification on request. A reserved D1815 card excludes D0618 and all Kadai Paneer variants from the other two slots. |
-| R13 | Stable batch | For 25 eligible results show 10, then 10, then 5. Cross a clock boundary and complete a delivery between pages. Reload and restore numbers without reranking or another search for that batch. An unrevealed ordinal cannot act. |
-| R14 | Continuation | Move a previously unseen ID into the first fresh page after result 25. Rescan from zero, append it once, skip all saved IDs, respect call and list limits and retain displayed numbers. Do not claim a complete global snapshot. |
-| R15 | Changed constraints and actions | Changing city, diet, budget or allergy invalidates affected suggestions. A newly restricted favourite cannot be added. Two D2114 units cost ₹544 and exceed the example cap. Preserve the original cart. Browsing never writes. |
-| R16 | Resilience and consent | A history outage removes behavioural signals. Missing authoritative safety data prevents unsafe offers and actions. Preserve both approval stages above ₹2,000. Verify no extra model calls and record warm and cold latency separately. |
-| R17 | Broad recommendations and desserts | Run breakfast, lunch, dinner and no-meal cases with at least three comparable distinct savoury bases. No dessert may displace one of those three, even if the sweet has a higher rating or meal fit. Verify neutral hours and time hints off with memory on. Dessert-only results remain available. |
-| R18 | Exceptions and prevalence | Test a named Rasmalai, explicit dessert discovery, implicit and explicit snack, dinner during snack hours and one eligible dessert reorder. Skip demotion only in the applicable cases. Keep the three-card and duplicate-base rules. Record the 24-profile dinner diagnostic separately. |
-| R19 | Price and ETA floors | For ₹272 vs ₹286 the weighted gap is 1.4. For 19 vs 27 min it is 80/15. Equal values each get 0.5 before weighting. At and above ₹100 or 15 min, extremes span 0–1. Verify paise conversion, all 12 scores in Section 6 within 0.000001, and both winning reason codes. |
-| R20 | Search contract and compatibility | Discover the optional enum in both MCP modes. Test all four values, omission, invalid strings, null and unrelated fields. Accept only the four strings or omission. Evaluation calls without the field, and personal calls while both features are off, retain P07.5 IDs, offsets and response shape. Explicit evaluation meal ordering remains deterministic across clocks, with identical eligible ID sets, no history and no private reasons. Personal calls keep the response shape with personalized order. Menus and writes stay unchanged. |
-| R21 | Metadata isolation and fallback | Over real HTTP check the private reasons key on eligible signed-in Genie results only. Inspect text mirrors, structured results, provider requests including retries and later turns, browser events, logs and stored transcripts for leakage of a unique test marker. Check absence on personal (including personalized personal results), eval, expired, failed and baseline requests. Dropped, malformed or unknown-ID metadata yields neutral display facts without affecting rank or actions. |
-| R22 | Cross-platform consistency | The same owner gets the same ordered IDs, offsets and `matching` through signed-in Genie MCP and a personal token for an identical query, grouping, constraints, clock and history. Only Genie carries `_meta` reasons. |
-| R23 | Genie-to-MCP learning | A delivered order placed through the Genie checkout path changes the next personal-token search for that owner. |
-| R24 | MCP-to-Genie learning | A delivered order placed through a personal token changes the next Genie search for that owner. |
-| R25 | Multiple personal tokens | Two valid personal tokens of one owner return the same personalized ranking. Revoking one makes it fail authentication at once; the other still sees the full history. |
-| R26 | Cross-owner isolation | Two owners with identical profiles but different histories get independently personalized results through Genie and personal tokens. Neither owner's evidence affects the other. |
-| R27 | Evaluation determinism | Evaluation credentials retain P07.5 ranking across clocks and order histories when `prefer.meal` is omitted, with no history reads. |
-| R28 | External metadata isolation | Personal-token results contain no `_meta` reasons, history, order counts, vectors, scores or reason codes in `content`, `structuredContent` or metadata, in both protocol modes. |
-| R29 | Default restaurant grouping | With `group` omitted, a personal token gets personalized restaurant order and best-dish choice, exactly one eligible result per restaurant, the existing response shape, offsets and `matching`, and query relevance first. |
-| R30 | Feature-flag rollback | For Genie and personal tokens: memory only, time only, both on and both off behave as R02; both off reproduces P07.5 for every credential. |
-
-## 8. Scope and integration checks
-
-- **Integration.** Test the search-only optional input, private MCP result metadata (Genie only), personalization through personal tokens with shared owner history, hidden versus revealed choices, and both supported HTTP protocol modes. Use the windows in Section 5 for this phase. The six existing specifications remain unchanged. Record any future specification reconciliation separately.
-- **First release** uses owner-scoped PostgreSQL reads and the existing MCP workflow. With 500 offers per city, retrieving the top 500 through a vector index would eliminate no candidates. No new paid service, feature store or background training job is needed.
-- **Later**, consider explicit feedback, an opt-out and consent-aware impression logging. Training a purchase predictor and measuring conversion through A/B tests require interaction data and sufficient traffic. The supplied archive contains neither.
-
-*Evidence base — organizer brief, supplied v1 catalogue and README, P07.5 progress report, project specifications and the design review. The previously reported changes in top-five overlap and average ratings used an assumed mapping. They are not acceptance targets.*
+[Unit tests](../tests/unit/recommend.test.ts) exercise the score and tie breaks. [Integration tests](../tests/integration/recommend/) exercise owner isolation, feature combinations, HTTP metadata and repeated choices. [Browser checks](../tests/e2e/recommend.spec.ts) cover how recommendations appear. The [sample evaluation](EVALUATION.md) uses evaluation identities, so its scores cannot establish the quality of a customer's personalized ranking.

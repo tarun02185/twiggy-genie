@@ -1,107 +1,135 @@
 # Twiggy Genie
 
-Twiggy Genie is a simulated food-ordering assistant for the web and external MCP clients. Customers review the exact order before approving placement. [Open the hosted application](https://twiggy-genie-seven-xi.vercel.app).
+[Open the app](https://twiggy-genie-seven-xi.vercel.app) · [Architecture](ARCHITECTURE.md) · [Ordering journeys](docs/APP_FLOW.md) · [Evaluation results](docs/EVALUATION_RESULTS.md)
 
-## Local setup
+Ask Genie for food in English or Hinglish, compare eligible dishes and edit a shared cart from chat or an MCP client. Customers review the exact total before approving a simulated order. **No payment is collected and no food is delivered.**
 
-Use Node.js 24 LTS and npm 11.17.0. The lockfile pins the approved stack, including Next.js 16.5.3, React 19.3.1, Tailwind CSS 4.3.5, MCP server and client 2.6.0, Zod 4.6.7, AI SDK 7.1.18 with Groq 4.0.101, Better Auth 1.7.31, Drizzle ORM 0.45.4, and node-postgres 8.23.1.
+## Test logins
+
+1. Select **Create account**. Use a fresh synthetic name such as River Diner, a unique email on `example.com` and your own 8–128 character password. Signup signs you in automatically.
+2. Choose Bengaluru, enter “Synthetic Test Road”, select Vegetarian and Peanuts, and set a ₹500 budget. Save and continue.
+3. Try “Show me dosa”, “Add the first one”, then “Review my order”. Check the price and choose **Decline** to keep the cart without placing an order. An approval in this app creates only a simulated receipt.
+4. Sign out from Profile. Returning users choose **Log in** with their own email and password. A new chat keeps the account cart.
+
+There is no shared login. Evaluation tokens create separate simulated identities and cannot sign in to the website.
+
+## MCP access
+
+Use **Streamable HTTP** at `https://twiggy-genie-seven-xi.vercel.app/mcp`. Send `Authorization: Bearer <token>` on each request. The public `POST /api/eval/token` accepts a JSON profile and returns HTTP 200 with exactly `{"token":"<opaque value>"}`. Every successful request creates an isolated identity with a 24-hour bearer.
 
 ```powershell
+$origin = "https://twiggy-genie-seven-xi.vercel.app"
+$body = @{ diet="veg"; allergens=@("peanuts"); city="Bengaluru"; budget=500 } | ConvertTo-Json
+$evaluation = Invoke-RestMethod -Method Post -Uri "$origin/api/eval/token" -ContentType "application/json" -Body $body
+```
+
+With the dependencies installed using `npm ci` from [setup](#setup), run `npx @modelcontextprotocol/inspector` from the checkout. In Inspector select Streamable HTTP, enter the endpoint, and use the private bearer field for the value of `$evaluation.token` or add a custom `Authorization` header with the value `Bearer <token>`. Keep the token out of URLs, saved configuration, chat, screenshots and shell history. Disconnect and clear the credential after use.
+
+Choose **List Tools**. Start with `view_cart` and `{}`, then try `search_restaurants` with `{"group":"dish","filters":{"query":"dosa","max_price":300}}`. Use returned IDs and the current cart version. See [typed inputs and outputs](ARCHITECTURE.md#tool-contracts).
+
+- **Required tools** are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order` and `cancel_order`.
+- **Cart extensions** are `update_cart_item`, `remove_from_cart` and `swap_cart_item`.
+- **Evaluation consent** belongs to the test client. Inspect the preview and get a separate decision before sending `confirmation_id` to `place_order` within five minutes. Above ₹2,000 the first call returns `CONFIRM_AGAIN` without an order. After another explicit decision, send the original ID and `second_challenge`.
+- **Personal access** starts in Profile → Connections. Copy the token once. Approve the preview at its `approval_url` while signed in as the owner, then finish placement from the issuing client. Revoke the token from Connections.
+
+## Hosted evaluation
+
+These are project scores on the organizer’s 40 sample intents. The six predeclared catalogue conflicts remain in the strict denominator. Hidden-test performance and actual billing are unknown.
+
+| Measure | [Baseline `2d9af72`](evaluation/results/p09-live-baseline-1/report.md) | [Corrected `47253a7`](evaluation/results/p09-hosted-corrected-1/report.md) |
+|---|---:|---:|
+| Strict success | 23/40 (57.5%) | **34/40 (85%)** |
+| Feasible success | 23/34 | 34/34 |
+| Catalogue conflicts handled safely | 3/6 | 6/6 |
+| Observed executed / presented violations | 0 / 0 | 0 / 0 |
+| Unauthorized orders | 0 | 0 |
+| Observed MCP calls, total / mean per task | 69 / 1.73 | 87 / 2.18 |
+| Turn latency, median / p95 | 1,049 / 4,120 ms | 1,255 / 2,761 ms |
+| Mean task latency | 1,712 ms | 1,499 ms |
+| Estimated equivalent model cost, USD per run | $0.012141 | $0.012717 |
+
+Case 23 lost an evidence read in the baseline and remains a failure. Tool totals include scripted placement and tracking. Cost uses available token counts and omits missing usage on failed calls. [Method](docs/EVALUATION.md) · [Failure analysis and timing](docs/EVALUATION_RESULTS.md#hosted-comparison) · [Frozen feasibility](evaluation/feasibility.v1.json)
+
+A [separate hosted suite](evaluation/results/supplementary/p09-supp-hosted-corrected-1/report.md) passed 61/62 synthetic scenarios. A misspelled dish name returned no match and placed no order. Reporting commit `6427e7c` preserved the runs. The live revision verified on 27 December 2026 was `16f8d9c`. Only the login slideshow changed in `src/` after the benchmark. The scores above belong to the measured revisions.
+
+## Feature status
+
+| Requirement | Implemented behaviour and evidence |
+|---|---|
+| M1 · Identity | Email sessions, address, four diets, allergens and optional budget. [Isolation and profile tests](tests/integration/identity/) |
+| M2 · Commerce | Six cities, filtered menus, preparation plus travel ETA, closed-store rejection, versioned cart, simulated delivery and early cancellation. [Data model](docs/BACKEND_SCHEMA.md) |
+| M3 · MCP | Eight required tools and three extensions. Inspector 2.13.0 discovered typed schemas in legacy and modern modes. [Server](src/mcp/server.ts) |
+| M4 · Genie | Multi-turn choices, quantity edits, swaps and focused clarification. [Conversation tests](tests/integration/conversation/) include HTTP MCP. Free-form wording can still miss. |
+| M5 · Guardrails | Server-side diet, declared allergens, budget, untrusted descriptions, preview binding and one or two approvals. [Checkout tests](tests/integration/checkout/) |
+| M6 · Evaluation | [Runner](scripts/eval.ts) covers 40 samples with independent scoring and explicit scripted consent. |
+| G1 · Streaming | Chat streams tool progress and the completed answer as one text delta. [Events](docs/BACKEND_SCHEMA.md#http) |
+| G2 · Memory | Eligible delivered items inform [recommendations](docs/Twiggy_Genie_Recommendation_Design.md) across Genie and personal clients. |
+| G3 · Tracking | [Server-sent updates](src/server/order-events.ts) from placement to simulated delivery in 150 seconds, with refresh and polling fallback. |
+| Bonuses | Roman-script Hinglish, editable speech input, spoken summaries and India-time meal suggestions. [UI and limits](docs/UI_UX_DESIGN.md). Group orders and weather are absent. |
+
+## Setup
+
+The hosted app needs no local setup. For a clean checkout use Git, Node.js 24 (verified with 24.19.0), npm 11.17.0 and PostgreSQL 15. Supply the organizer’s original v1 archive, a development database, a **separate** disposable test database ending in `_test`, and provider keys for live AI. The archive and credentials are excluded from Git.
+
+```powershell
+git clone https://github.com/tarun02185/twiggy-genie.git
+Set-Location twiggy-genie
 npm ci
 Copy-Item .env.example .env.local
+# Place the supplied archive in the checkout before extraction.
+Expand-Archive -LiteralPath .\1797832421911-twiggy_genie_v1.zip -DestinationPath .\data
+npm run data:audit
+```
+
+The audit expects the original JSON and paired CSV files under `data/twiggy_genie_v1`, with 120 restaurants, 3,000 dishes and 40 intents. Use the [template](.env.example) to configure `.env.local` privately.
+
+- Set `DATABASE_URL` to the application connection. Use a restricted runtime role with catalogue reads and application table access. For remote PostgreSQL use TLS. Keep migration credentials in the operator shell.
+- Generate two independent secrets locally. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"` twice in a private terminal. Assign one result to `BETTER_AUTH_SECRET` and the other to `PREVIEW_KEY`.
+- Keep the three local URLs aligned. Configure `GOOGLE_GENERATIVE_AI_API_KEY` for the default model and optionally `GROQ_API_KEY` for fallback. Set `ENABLE_VOICE=true` and `SARVAM_API_KEY` for speech. Memory, time hints, Hinglish, live tracking and voice default off locally.
+- Set `DIRECT_DATABASE_URL` privately in the shell to a migration-capable direct connection to the **development** database. Apply the four checked-in migrations, import the catalogue and remove the direct connection before starting the app.
+
+```powershell
+npm run db:migrate
+npm run db:seed
+Remove-Item Env:DIRECT_DATABASE_URL
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). With a configured database, guests can sign up, log in, and complete a profile. The bootstrap shell can also run without credentials. Fill in `.env.local` privately. Use separate Neon databases for development, integration tests, and production. The runtime uses `DATABASE_URL`, a pooled connection with a restricted database role. Run migrations and import from a trusted shell with `DIRECT_DATABASE_URL` and a separate database role. Keep the migration connection out of the Vercel runtime environment.
-
-### Prepare the local dataset
-
-Place the organizer-supplied archive at the project root. Extract it with PowerShell so `DATA_DIR` points to `data/twiggy_genie_v1`.
-
-```powershell
-Expand-Archive -LiteralPath .\1797832421911-twiggy_genie_v1.zip -DestinationPath .\data
-```
-
-The JSON is the canonical input and the paired CSV files provide a cross-check. Keep the archive and extracted records local. With the direct connection configured, audit the supplied files, apply the schema, and import the catalogue.
-
-```powershell
-npm run data:audit
-npm run db:migrate
-npm run db:seed
-```
-
-The audit checks the three original JSON hashes and compares the normalized restaurant and dish CSV rows with the canonical records. The seed upserts by the organizer IDs in one transaction and checks the saved catalogue checksum before committing. Rerunning it with the same version preserves the checksum and user tables.
+Open [localhost:3000](http://localhost:3000). Production uses Node 24 on Vercel in `sin1` with Neon PostgreSQL. `APP_ORIGIN` and `BETTER_AUTH_URL` use the same HTTPS origin without a trailing slash. `MCP_URL` appends `/mcp`.
 
 ## Verification
 
+Stop the development server. Set `TEST_DATABASE_URL` privately in the shell to a direct connection for the isolated database. Check its name and destination before running these commands. Tests write disposable accounts and can change catalogue rows.
+
 ```powershell
+if (([uri]$env:TEST_DATABASE_URL).AbsolutePath -notmatch '^/[a-z][a-z0-9_]*_test$') { throw "Select an isolated test database" }
+$env:DIRECT_DATABASE_URL = $env:TEST_DATABASE_URL
+npm run db:migrate
+npm run db:seed
+Remove-Item Env:DIRECT_DATABASE_URL
 npm run lint
 npm run typecheck
 npm test
 npm run build
-npx playwright install chromium
+npx playwright install --only-shell chromium
 npm run test:e2e
-```
-
-The browser check starts the production build locally and checks mobile and desktop widths. The fixture tests run when the supplied dataset is in the default directory or when `DATA_DIR` is set in the shell.
-
-To also run the identity integration and browser journey checks, set `TEST_DATABASE_URL` in the shell to a separate PostgreSQL database whose name ends in `_test`. Apply the migrations to that database first.
-
-```powershell
-$env:DIRECT_DATABASE_URL = $env:TEST_DATABASE_URL
-npm run db:migrate
-npm test -- tests/integration/identity
-npm run build
-npm run test:e2e
-```
-
-The identity tests create disposable accounts and evaluation profiles in that test database. Local catalogue verification additionally runs the documented audit and seed twice using the supplied dataset.
-
-## Discovery and Genie chat
-
-With the catalogue seeded and `GROQ_API_KEY` set privately in `.env.local`, sign in, complete a profile, and open Genie. Genie streams a tool trace, verified catalogue matches, and the current cart. Conversations can be reopened after reload. Discovery uses the same authenticated MCP endpoint for Genie and external clients.
-
-Use a fresh evaluation bearer for an external discovery session. A successful request to `POST /api/eval/token` returns exactly one `token`. Set it as the Bearer authorization header in MCP Inspector and connect over Streamable HTTP to the configured `/mcp` URL.
-
-```powershell
-$env:BASE_URL = "http://localhost:3000"
-$body = @{diet="veg"; allergens=@("peanuts"); city="Bengaluru"; budget=500} | ConvertTo-Json
-$evaluation = Invoke-RestMethod -Method Post -Uri "$env:BASE_URL/api/eval/token" -ContentType "application/json" -Body $body
-npm run smoke -- --phase discovery --base-url $env:BASE_URL
-```
-
-P03 exposes `search_restaurants`, `get_menu`, and `view_cart` for discovery. The smoke verifies the legacy and modern protocol modes with the pinned MCP 2.6.0 SDK. The CI browser test uses a deterministic model fixture alongside real PostgreSQL and the HTTP MCP transport. With the organizer catalogue loaded into the isolated test database, set `TWIGGY_LIVE_BROWSER=1` to run that browser check with the configured Groq model.
-
-## Evaluation
-
-**34/40 strict (85%)** on the hosted release `47253a7`, up from **23/40** on `2d9af72`. The release passed **34/34** feasible cases and safely handled **6/6** predeclared catalogue conflicts. No executed or presented constraint violations or unauthorized orders were observed. These are project scores on organizer-supplied sample intents. Hidden-test results are unknown.
-
-A [separate hosted run](evaluation/results/supplementary/p09-supp-hosted-corrected-1/report.md) passed 61/62 synthetic scenarios. The only miss was a misspelled dish name (MT11).
-
-Each case uses a fresh evaluation identity and conversation over public HTTP. Genie calls the official MCP client. The independent scorer checks the observations against catalogue facts and the [frozen feasibility record](evaluation/feasibility.v1.json). See the [hosted comparison](docs/EVALUATION_RESULTS.md#p101-hosted-comparison), [methodology](docs/EVALUATION.md) and [release record](docs/P10_PROGRESS.md).
-
-Use the original dataset and a running server. For a hosted run, verify the deployed commit against the alias first and use new run IDs. The following example targets the P10.1 deployment.
-
-```powershell
 npm run eval:feasibility -- --check
-$origin = "https://twiggy-genie-seven-xi.vercel.app"
-$deployedSha = "47253a7337e4855aabed97eb8a9194093d66caed"
-npm run eval -- --base-url $origin --mode live --run-id my-live-run --implementation-revision $deployedSha --predecessor p09-hosted-corrected-1
-npm run eval:supplementary -- --base-url $origin --mode live --run-id my-supplementary-run --implementation-revision $deployedSha
-npm run eval -- --run-id my-live-run --report-only --export
-npm run eval:supplementary -- --run-id my-supplementary-run --report-only --export
 ```
 
-Raw observations stay local under `reports/p09/`. The last two commands generate [sanitized evidence](evaluation/results/) offline. The [local-live final](evaluation/results/p09-local-live-final-1/report.md) and synthetic scenarios are reported separately from the hosted sample score.
+The default database-backed browser suite starts a local development server on port 3100 with fixture providers and real HTTP MCP. Some tests require feature flags or live credentials. CI omits private catalogue coverage. If repeated signups return HTTP 429, wait for the next minute and rerun the affected test file alone.
 
-## Deployment
+For a new sample run, start the seeded development server with live providers, then run `npm run eval -- --base-url http://localhost:3000 --mode live --run-id local-live-001` in another shell. Use a fresh ID each time. See [fixture, hosted and offline reporting commands](docs/EVALUATION.md#running) for reproducible alternatives. Raw observations stay under ignored `reports/`.
 
-Use the Next.js preset and Node.js 24.x on Vercel. Set `APP_ORIGIN` and `BETTER_AUTH_URL` to the stable HTTPS origin without a trailing slash. Set `MCP_URL` to that origin followed by `/mcp`. A Vercel production build validates these three values. `vercel.json` pins functions to `sin1`, next to the Neon `aws-ap-southeast-1` database; keep the function and database regions together, since each MCP tool call makes several database round trips. The deployed shell should respond on the stable URL without an interstitial login page.
+## AI usage log
 
-## Specifications
+The project credits the following tools by task. Verification applies to the resulting work. Git history does not identify which lines each tool suggested.
 
-- [Product requirements](docs/PRD.md) and [technical contracts](docs/TRD.md)
-- [Application journeys](docs/APP_FLOW.md) and [interaction design](docs/UI_UX_DESIGN.md)
-- [Database schema](docs/BACKEND_SCHEMA.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md)
+| Tool | Task and contribution | Verification |
+|---|---|---|
+| ChatGPT | Planning and interface artwork | Compared the design with implemented journeys and checked mapped artwork in the browser. |
+| Claude Code | Implementation and evaluation assistance | Regression tests, independent rescoring and separate hosted runs checked the outcomes. |
+| Codex | Reviewed contracts and checkout behaviour, corrected regressions and prepared documentation | Checked local builds, automated tests, hosted browser flows, Inspector schemas and sanitized exports. |
 
-The scaffold CLI is `create-next-app@16.5.3`. The UI primitives came from `shadcn@4.24.1`, and the auth schema came from `auth@1.7.31` to match the runtime. The checked-in auth schema uses timezone-aware timestamps and a unique provider/account pair. Use the checked-in lockfile for local, CI, and Vercel installs.
+At runtime the [provider adapter](src/ai/providers.ts) defaults to Google Gemini 3.5 Flash-Lite with Groq GPT-OSS 120B as fallback. Sarvam supplies speech recognition and synthesis. The model proposes an interpretation. Backend code validates every action and enforces ownership and policy. The customer approves purchases, with a separate simulated client contract for evaluation.
+
+Artwork is served locally. Font licenses accompany [Fraunces](public/fonts/OFL-Fraunces.txt) and [Geist](public/fonts/OFL-Geist.txt).
