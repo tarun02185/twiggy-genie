@@ -138,7 +138,7 @@ Indexes order threads by owner and descending update time/ID, turns by owner, co
 
 1. Lock the owned room and reconcile expired work. Check client UUID and parsed input digest before revision. Identical finished input replays the saved result, different input gives KEY_REUSE. Active work gives TURN_BUSY. An old revision gives STALE_CONVERSATION. Welcome requires revision zero.
 2. Claim a 45-second lease. Reconstruct shown offers from up to 12 recent completed results. A changed cart clears obsolete focus, replacement and ordinary pending decisions. A changed profile clears lists too. Preserve hard and soft constraints, caution, unresolved restriction, locale and last order as applicable. Do network work outside the transaction.
-3. Checkpoint replacement lookup, cart edit and/or control intent (preview, decide, cancel). An edit uses the turn UUID as its one request key. Its plan can include a verified revision, profile/version checks and targeted spice requirement. A direct A07 button instead uses its client UUID and coordinates with the locked conversation. It does not insert a chat turn.
+3. Checkpoint replacement lookup, cart edit and/or control intent (preview, decide, cancel). An edit uses the turn UUID as its one request key. Its plan can include a verified revision, profile/version checks and targeted spice requirement. A direct cart action (A07) uses its client UUID and coordinates with the locked conversation. It does not insert a chat turn.
 4. Finalize only against the same unexpired lease and base revision. A concurrent profile/cart mismatch can produce STALE_CONTEXT with safety state retained. Save text, result, safe tool summary and model usage, increment revision, clear lease and publish the result. A first offer can supply the thread title.
 5. On uncertain edits preserve attempts and check again. The next detail read or claim reconciles expired work with the owned edit receipt, preview, linked order or cancellation timestamp. Mark interrupted and advance revision, retaining a recovered outcome where known. Never reconstruct approval from history or automatically re-place.
 
@@ -194,7 +194,7 @@ Use the supplied ZIP’s `twiggy_genie_v1` directory outside publicly served ass
 
 | Operation | Committed behaviour |
 |---|---|
-| Profile or evaluation setup | Check live identity and expected revision for profile edits. Save profile, ensure cart and invalidate reviews. Reassess contents on subsequent cart reads. A04 creates an independent profile, cart and credential together. |
+| Profile or evaluation setup | Check live identity and expected revision for profile edits. Save profile, ensure cart and invalidate reviews. Reassess contents on subsequent cart reads. The evaluation token route (A04) creates an independent profile, cart and credential together. |
 | Edit | Lock profile and cart, check credential, then matching receipt before version. Check owned thread and active worker where applicable. Validate projected lines, restrictions and switch authority. Change lines and parent, increment once on material change, invalidate previews and synchronize thread state. Save keyed receipt even for a successful no-op. Removal permits cleanup of blocked baskets. |
 | Catalogue coordination | Transactional validation uses a shared transaction advisory lock. The sole importer takes the matching exclusive lock. This preserves SELECT-only runtime access. Uncoordinated external changes would bypass this convention. |
 | Preview and price drift | Recheck the basket and active restrictions. Stronger persisted limits can advance the cart version and invalidate all open previews. Otherwise supersede just this binding. Detected price drift at checkout refreshes line prices, advances version and invalidates stale approvals before returning refusal. |
@@ -206,9 +206,9 @@ Closing a preview clears challenge and recoverable confirmation material. Expire
 
 ## HTTP
 
-All paths below are relative to the configured origin. `:id` and cursors are UUIDs. `?` marks optional input. Unless stated, use the signed-in web session and a completed profile. Browser writes require matching Origin. A05/A06 also accept the original evaluation bearer without cookies. An Authorization header there selects evaluation authentication, never personal MCP or a cookie fallback. A04 is public. [TOL01–11](../ARCHITECTURE.md#tool-contracts) are the only public MCP commerce tools.
+All paths below are relative to the configured origin. `:id` and cursors are UUIDs. `?` marks optional input. Unless stated, use the signed-in web session and a completed profile. Browser writes require matching Origin. Conversations (A05) and chat (A06) also accept the original evaluation bearer without cookies. An Authorization header there selects evaluation authentication, never personal MCP or a cookie fallback. The evaluation token route (A04) is public. See the [eleven public MCP commerce tools (TOL01–11)](../ARCHITECTURE.md#tool-contracts).
 
-The common JSON reader requires `application/json`, valid UTF-8 and at most 16,384 bytes. Private JSON and streams use no-store. Success shapes below are direct unless prefixed **wrapped**, which means `{ok:true,data:...}`. Typical failure is `{ok:false,error:{code,message,retryable,details?}}`. A01 uses `{code,message}`. Invalid input is generally 400, missing identity 401, wrong origin or incomplete onboarding 403, inaccessible resource 404, version or review conflict 409, policy refusal 422, rate limit 429 and dependency failure 503. Follow returned codes and Retry-After where supplied. Reconcile uncertain writes before retrying.
+The common JSON reader requires `application/json`, valid UTF-8 and at most 16,384 bytes. Private JSON and streams use no-store. Success shapes below are direct unless prefixed **wrapped**, which means `{ok:true,data:...}`. Typical failure is `{ok:false,error:{code,message,retryable,details?}}`. Authentication routes (A01) use `{code,message}`. Invalid input is generally 400, missing identity 401, wrong origin or incomplete onboarding 403, inaccessible resource 404, version or review conflict 409, policy refusal 422, rate limit 429 and dependency failure 503. Follow returned codes and Retry-After where supplied. Reconcile uncertain writes before retrying.
 
 ### Account and threads
 
@@ -245,13 +245,13 @@ A successful POST opens fetch SSE with IDs `<turn_id>.<sequence>` and JSON data.
 |---|---|
 | `accepted` | `{turn_id,revision}` before work or replay |
 | `tool` | `{name,phase,elapsed_ms?,code?}`, start/end |
-| `eval_review` | Full TOL05 Preview only on a successful fresh evaluation preview. Ephemeral, absent on browser calls, stored results and replay. |
+| `eval_review` | Full `preview_order` result (TOL05) only on a successful fresh evaluation preview. Ephemeral, absent on browser calls, stored results and replay. |
 | `review`, `order` | `{review_id}` or `{order}` |
 | `choices` | `{offers,list?,actions?,reasons?}`, can contain actions alone |
 | `cart`, `error` | `{cart}` or `{code,retryable}` |
 | `text`, `done` | `{delta}` and final `{revision}` |
 
-A saved failure can finish with done. CHECK_CART, lost lease, abort or stream failure may end without done. Reload A05 and A07, then A08/A09 where relevant. A06 has no event-offset resume protocol.
+A saved failure can finish with done. CHECK_CART, lost lease, abort or stream failure may end without done. Reload the conversation (A05) and cart (A07), then check the review (A08) and order (A09) where relevant. Chat (A06) cannot resume from an event offset.
 
 ### Cart, review and orders
 
@@ -266,9 +266,9 @@ A saved failure can finish with done. CHECK_CART, lost lease, abort or stream fa
 | A10 · GET `/api/orders/:id/events` | Tracking enabled, owned order. SSE described below. |
 | A11 · GET `/api/menu` | Query `restaurant_id`, optional `conversation_id` and `offset` (0–100, default 0) → **wrapped** TOL02 data plus `restrictions` string. Page size 12. Unavailable reasons requested only at offset zero. No conversation mutation. |
 
-A07 `view` takes `{}`. Other actions require `expected_version`. `preview` needs only that field. Add `dish_id` for `remove`, also `quantity` for `set`, or `replacement_id` for `swap`. For `add` send `dish_id` with optional quantity (default 1) and replace_cart (default false). The browser cannot supply arbitrary filters, additional_items or a budget revision via A07. REST edit client_id becomes the MCP request_id. For multi-item chat edits use A06.
+On the cart route (A07), `view` takes `{}`. Other actions require `expected_version`. `preview` needs only that field. Add `dish_id` for `remove`, also `quantity` for `set`, or `replacement_id` for `swap`. For `add` send `dish_id` with optional quantity (default 1) and replace_cart (default false). The browser cannot supply arbitrary filters, additional_items or a budget revision through the cart route (A07). The edit’s `client_id` becomes the MCP `request_id`. Use chat (A06) for multi-item edits.
 
-A10 authenticates and tracks before opening the stream. A `status` event carries `{order_id,status,cancellable,placed_at,checked_at}` with ID `<order_id>:<status>`. A matching Last-Event-ID can yield `verified{order_id,checked_at}`. Heartbeat comments carry no business state. `end{reason}` is terminal, window or unavailable. A disconnect can preempt end. [Timing and reconnect](../ARCHITECTURE.md#streams-and-simulation) differ from chat.
+The order events route (A10) authenticates the customer and checks the order before opening the stream. A `status` event carries `{order_id,status,cancellable,placed_at,checked_at}` with ID `<order_id>:<status>`. A matching Last-Event-ID can yield `verified{order_id,checked_at}`. Heartbeat comments carry no business state. `end{reason}` is terminal, window or unavailable. A disconnect can preempt end. [Timing and reconnect](../ARCHITECTURE.md#streams-and-simulation) differ from chat.
 
 ### Speech
 

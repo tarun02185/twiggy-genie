@@ -122,14 +122,18 @@ For a new sample run, start the seeded development server with live providers, t
 
 ## AI usage log
 
-The project credits the following tools by task. Verification applies to the resulting work. Git history does not identify which lines each tool suggested.
+| Development tool | Contribution |
+|---|---|
+| ChatGPT | Helped plan the app and generated dish and interface illustrations. |
+| Claude Code | Assisted with implementation and evaluation. |
+| Codex | Reviewed contracts and checkout behaviour, fixed regressions and prepared documentation. |
 
-| Tool | Task and contribution | Verification |
-|---|---|---|
-| ChatGPT | Planning and interface artwork | Compared the design with implemented journeys and checked mapped artwork in the browser. |
-| Claude Code | Implementation and evaluation assistance | Regression tests, independent rescoring and separate hosted runs checked the outcomes. |
-| Codex | Reviewed contracts and checkout behaviour, corrected regressions and prepared documentation | Checked local builds, automated tests, hosted browser flows, Inspector schemas and sanitized exports. |
+The AI-generated illustrations were processed into [optimized WebP assets](public/art/). The [dish mapping](src/lib/dish-art.ts) matches catalogue items to illustrations by dish name.
 
-At runtime the [provider adapter](src/ai/providers.ts) defaults to Google Gemini 3.5 Flash-Lite with Groq GPT-OSS 120B as fallback. Sarvam supplies speech recognition and synthesis. The model proposes an interpretation. Backend code validates every action and enforces ownership and policy. The customer approves purchases, with a separate simulated client contract for evaluation.
+**Runtime providers.** The [model adapter](src/ai/providers.ts) defaults to Google Gemini 3.5 Flash-Lite with Groq GPT-OSS 120B as fallback. Sarvam provides speech recognition and synthesis. The model proposes an interpretation. Backend code validates actions and enforces ownership and ordering rules. Customers approve purchases. Evaluation clients supply simulated consent.
 
-Artwork is served locally. Font licenses accompany [Fraunces](public/fonts/OFL-Fraunces.txt) and [Geist](public/fonts/OFL-Geist.txt).
+## Data and third-party credits
+
+The hackathon organizers supplied the **Twiggy Genie v1 dataset** and 40 sample evaluation intents. The original archive and extracted data files are excluded from Git. See [setup](#setup) for local use.
+
+See [Third-party notices](THIRD_PARTY_NOTICES.md) for the shadcn/ui MIT license. Font licenses accompany [Fraunces](public/fonts/OFL-Fraunces.txt) and [Geist](public/fonts/OFL-Geist.txt).

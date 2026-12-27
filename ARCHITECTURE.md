@@ -76,7 +76,9 @@ An auth user acquires a profile at onboarding. Evaluation profiles have no auth 
 
 The A01–A13 identifiers below refer to [browser and evaluation routes](docs/BACKEND_SCHEMA.md#http). TOL01–TOL11 are the [MCP tools](#tool-contracts).
 
-Better Auth manages email/password accounts, automatic sign-in and database sessions. Signup verifies identity through A01 before onboarding. An uncertain response allows recovery without resubmitting credentials. Generic failures limit detail, though automatic sign-in makes a new registration distinguishable from a duplicate. Session refresh and cookie cache are disabled. Cookies are HttpOnly, SameSite=Lax and secure on HTTPS. Backend checks include matching browser mutation origin and owner-scoped access.
+Better Auth manages email/password accounts, automatic sign-in and database sessions. After signup, the [account form](src/components/account/auth-form.tsx) checks that the user ID in the active session matches the ID returned by signup (authentication routes A01). This confirms automatic sign-in. It does not verify ownership of the email address. If the result is uncertain, the customer can continue through a protected route without repeating signup.
+
+Generic failures limit detail, though automatic sign-in makes a new registration distinguishable from a duplicate. Session refresh and cookie cache are disabled. Cookies are HttpOnly, SameSite=Lax and secure on HTTPS. Backend checks include matching browser mutation origin and owner-scoped access.
 
 | Principal | Entry and lifetime | Authority |
 |---|---|---|
@@ -85,7 +87,7 @@ Better Auth manages email/password accounts, automatic sign-in and database sess
 | Personal | Signed-in user generates an opaque token shown once, 30 days or revoke | Own MCP resources. The specific credential is bound to its own previews. A personal token cannot write a browser approval. |
 | Evaluation | Fresh test principal and opaque credential, 24 hours | Only its own simulated commerce and evaluation chat. No browser account, token minting, profile switch or cross-user access. |
 
-MCP credentials use opaque random values with type prefixes. Resolve digest, owner, scope, expiry and revocation on each request. Standard Genie cannot place. Place scope permits enumeration but only TOL06 execution for the bound review. There is no OAuth discovery promise.
+MCP credentials use opaque random values with type prefixes. The server checks the digest, owner, scope, expiry and revocation on each request. A standard Genie credential cannot place an order. A placement credential can list tools but can execute only `place_order` (TOL06) for its approved review. Clients use bearer tokens directly. The endpoint does not advertise OAuth discovery.
 
 For a working token exchange see [MCP access](README.md#mcp-access). The [profile schema](src/contracts/identity.ts) accepts four diets, a supported city, an allergen list and an optional integer budget. The [issuer](src/app/api/eval/token/route.ts) creates a distinct owner, cart and credential per valid request.
 
@@ -130,7 +132,11 @@ Order = {order_id:UUID,status:Status,total:int,items:Line[],
   placed_at:timestamp,eta:int,cancellable:boolean}
 ```
 
-In inputs `+` means merge properties at the same level. `filters` is an optional nested object defaulting to empty. Empty results use `[]` and `next_offset:null`. All tools require the principal above. All IDs are resolved within principal scope and catalogue city. Status reads derive the simulation without writing it. A successful cart write returns the authoritative cart. Quantity is integer 1–50 per merged line. For Genie require both Write fields. For external clients allow omission for brief compatibility, serialize under a lock, document that a new unkeyed add is additive. Never blindly retry unkeyed writes.
+In inputs `+` means merge properties at the same level. `filters` is an optional nested object defaulting to empty. Empty results use `[]` and `next_offset:null`. All tools require an authenticated principal.
+
+[Catalogue lookups](src/commerce/catalogue.ts) use the current profile city to find restaurants and dishes. [Order history, tracking and cancellation](src/commerce/orders.ts) check the order owner. Changing cities leaves the customer's previous orders accessible. Status reads derive the simulated state without writing it.
+
+A successful cart edit returns the authoritative cart. Each merged line holds 1–50 servings. Genie sends both `Write` fields, `expected_version` and `request_id`. External clients can omit them for ordinary edits. Replacing a cart requires the expected version. The server serializes edits under a lock, but repeating an add without a request ID can add the same units twice. Read the cart before retrying an uncertain edit.
 
 | ID and name | Typed input | Typed result | Preconditions and effects |
 |---|---|---|---|
@@ -146,7 +152,7 @@ In inputs `+` means merge properties at the same level. `filters` is an optional
 | TOL10 `remove_from_cart` | `{dish_id:DID}+Write` | `Cart` | Remove entire line. Allow cleanup of blocked items. Missing line returns LINE_MISSING unless replaying a matching receipt. |
 | TOL11 `swap_cart_item` | `{dish_id:DID,replacement_id:DID,filters?:Filters}+Write` | `Cart` | Same restaurant, distinct IDs. Transfer old quantity, merge existing replacement and validate full result before commit. |
 
-TOL01–08 are mandatory. TOL09–11 extend cart editing. `revision_ref` exists for a bound, pending Genie total-limit decision with unchanged line quantity. Current chat revisions normally use the validated worker plan. External clients cannot mint a revision. `order_request_id` does not replace the preview as the deduplication boundary. Consumed confirmation replay returns ALREADY_PLACED with the owned order ID after binding checks.
+The eight required tools (TOL01–08) cover discovery through cancellation. The three extensions (TOL09–11) edit individual cart lines. `revision_ref` exists for a bound, pending Genie total-limit decision with unchanged line quantity. Current chat revisions normally use the validated worker plan. External clients cannot mint a revision. `order_request_id` does not replace the preview as the deduplication boundary. Consumed confirmation replay returns ALREADY_PLACED with the owned order ID after binding checks.
 
 ## Policy
 
@@ -219,9 +225,9 @@ sequenceDiagram
 
 | Mode | Authority and recovery |
 |---|---|
-| Genie | Standard credential previews. Browser receives only review UUID. A review-button decision (A08) or standalone typed assent (A06) uses the displayed stage and fresh session-bound nonce. The next stage needs a new challenge. Only the controller can obtain a place-scoped credential for that approved review, recover its sealed confirmation and call TOL06. Reconcile an unclear result by A08 and A09. |
-| Personal | Preview returns confirmation ID and `approval_url` at `/review/:id`. An owner session grants or denies each stage. The original credential must then call TOL06. Copied link, partial approval, different token or revocation cannot complete it. |
-| Evaluation | Client asserts simulated consent. Normal TOL06 accepts the original ID. For high totals the first call returns CONFIRM_AGAIN with a challenge and no order. After separate assent submit both values. Lost challenge requires a new preview. Chat emits the original preview only in a fresh evaluation-only event. |
+| Genie | A standard credential requests the preview. The browser receives the review UUID and uses it to fetch the snapshot. A review button (A08) or a typed decision in chat (A06) submits a fresh session-bound nonce for the displayed stage. The next stage needs a new challenge. Only the controller can obtain a place-scoped credential for that approved review, recover its sealed confirmation and call `place_order` (TOL06). If the response is unclear, check the review (A08) and linked order (A09). |
+| Personal | Preview returns confirmation ID and `approval_url` at `/review/:id`. An owner session grants or denies each stage. The client then calls `place_order` (TOL06) with the original credential. Copied link, partial approval, different token or revocation cannot complete it. |
+| Evaluation | The client asserts simulated consent. It calls `place_order` (TOL06) with the original confirmation ID. Above ₹2,000 the first call returns `CONFIRM_AGAIN` with a challenge and no order. After separate assent submit both values. Lost challenge requires a new preview. Chat emits the original preview only in a fresh evaluation-only event. |
 
 The database checks live binding, expiry, profile and cart versions, current thread restrictions where applicable and full snapshot equality. Consumption and order creation are one transaction. The [checkout journeys](docs/APP_FLOW.md#4-review-and-place-in-genie) cover human and automated recovery.
 
@@ -229,13 +235,13 @@ The database checks live binding, expiry, profile and cart versions, current thr
 
 The [HTTP guide](docs/BACKEND_SCHEMA.md#http) defines A06 chat and A10 tracking events. Tracking is independent of messages, models and speech. Database age from placement determines PLACED at 0 s, ACCEPTED at 15, PREPARING at 45, OUT_FOR_DELIVERY at 90 and DELIVERED at 150. Cancellation locks and rechecks before 45 s. CANCELLED is terminal. The timeline is accelerated separately from quoted ETA.
 
-A10 takes a new delegation and validates ownership with TOL07 before streaming. `src/server/order-events.ts` schedules reads every five seconds while cancellable and just after transitions (+250 ms), coalesces nearby checks and retries clock skew after one second. A 15-second idle heartbeat cannot postpone a read. Windows target 45 seconds, with a 55-second abort and 60-second route limit.
+The tracking stream (A10) obtains a fresh delegated credential and checks ownership with `track_order` (TOL07) before sending events. `src/server/order-events.ts` schedules reads every five seconds while cancellable and just after transitions (+250 ms), coalesces nearby checks and retries clock skew after one second. A 15-second idle heartbeat cannot postpone a read. Windows target 45 seconds, with a 55-second abort and 60-second route limit.
 
-The browser sends Last-Event-ID to suppress duplicates and immediately reconnects after a normal window. Broken streams back off 2/4/8/15 s before stopping. Denial stops retries. Pause when hidden, close on unmount and stop at terminal state. Flag off gives 404 on A10 and up to 16 visible ten-second polls per polling cycle. Manual refresh remains available.
+The browser sends Last-Event-ID to suppress duplicates and immediately reconnects after a normal window. Broken streams back off 2/4/8/15 s before stopping. Denial stops retries. Pause when hidden, close on unmount and stop at terminal state. With streaming disabled, the events route (A10) returns 404. The visible tracker polls every ten seconds, up to 16 times per cycle. Manual refresh remains available.
 
 ## Voice
 
-`src/server/voice.ts` and `voice-access.ts` protect A12/A13 with web identity, ownership, Origin, feature and quota checks. Per owner per minute allow 8 transcriptions, 20 browser draft requests and 15 speech summaries. Reserve the shared daily allowance (default 300 provider calls) after validation and before each provider attempt. Provider timeout is 15 s. No audio table or automatic playback.
+[Voice processing](src/server/voice.ts) and [access controls](src/server/voice-access.ts) protect transcription (A12) and speech synthesis (A13) with web identity, ownership, Origin, feature and quota checks. Per owner per minute allow 8 transcriptions, 20 browser draft requests and 15 speech summaries. Reserve the shared daily allowance (default 300 provider calls) after validation and before each provider attempt. Provider timeout is 15 s. No audio table or automatic playback.
 
 - **Input.** Limit to 2 MiB and 20 seconds with 750 ms stop tolerance. Mediabunny inspects one audio track and measures actual duration in WebM, Ogg, MP4 or WAV. Declared recorder time is an additional bound. Sarvam `saaras:v4` uses transliteration and automatic language detection. Uncertainty is based on returned language probability below 0.5. Browser recognition is an explicit fallback where available.
 - **Provenance.** Both paths issue a signed 30-minute reference bound to owner, session and thread with a separate key derived from PREVIEW_KEY. The text remains editable. Sending records voice usage. The marker grants no authority. Marked submissions cannot include review fields or structured actions. Pending confirmation assent is refused. This protects the supported workflow, with no claim of detecting independently pasted text.
